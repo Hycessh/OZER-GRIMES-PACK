@@ -1,0 +1,9 @@
+name=OZER GRIMES PACK | Nearby containers and welding
+id=OZER4StorageWelding
+description=Co-op compatibility for Smarter Storage, Proximity Inventory, CleanUI, Unified Carts and OxyAcetylene Welding. Alt + right click a loot tab to choose a nearby container.
+author=OZER4
+modversion=1.0.1
+versionMin=42.23.0
+require=\UnifiedCarts,\OxyAcetyleneCart,\ProximityInventory,\SmarterStorage,\CleanUI
+loadModAfter=\CleanUI,\SmarterStorage,\ProximityInventory,\UnifiedCarts,\OxyAcetyleneCart
+

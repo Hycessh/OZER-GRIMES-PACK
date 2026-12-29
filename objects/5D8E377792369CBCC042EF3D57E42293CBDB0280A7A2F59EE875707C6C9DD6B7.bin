@@ -1,0 +1,8 @@
+name=OZER GRIMES PACK | Weather Fog
+id=OZER4WeatherFog
+description=Ground fog and its contribution to headlight scattering follow the game's fog level. For PZO Enhancements 5.6.1. Use Fog in F10 to adjust strength. Keep Living Weather, Moving Fog and Cached Fog off.
+author=OZER4
+versionMin=42.23.0
+modversion=1.0.0
+require=\PZOEnhancements
+loadModAfter=\MPOptimizer,\PZOEnhancements
