@@ -1,0 +1,172 @@
+-- Server / single player. Load after Ted's More Cigarettes and Smoke Shoppe.
+-- B&H changed its item ID. Correct only Ted's obsolete entries, keeping the
+-- weight that the host chose in SandboxVars and the existing item ordering.
+local function fixTedLoot()
+    local lists = ProceduralDistributions and ProceduralDistributions.list
+    local sm = ScriptManager and ScriptManager.instance
+    if not lists or not sm or not sm:FindItem("Ted.BHCigarettes") then return end
+    local count = 0
+    for _, key in ipairs({
+        "OfficeDrawers", "OfficeDeskHome", "LivingRoomSideTable",
+        "GasStorageCombo", "BinBar", "BarCounterMisc", "GigamartHousewares"
+    }) do
+        local items = lists[key] and lists[key].items
+        if items then
+            for i = 1, #items, 2 do
+                if items[i] == "Ted.B&HCigarettes" then
+                    items[i] = "Ted.BHCigarettes"
+                    count = count + 1
+                end
+            end
+        end
+    end
+    if count > 0 then print("[OZER4Smoke] Updated B&H loot IDs: " .. count) end
+end
+Events.OnInitWorld.Add(fixTedLoot)
+
+-- Smoke Shoppe has separate seed, gear and product rolls, outside Green Thumb's
+-- sandbox settings. Filter its selected item before it enters the world.
+-- Keep the original pools intact, including the tobacco seed pack's odds.
+local rarity = {
+    ["MoreSmokes.SeedPackNorthernLights"] = 7,
+    ["MoreSmokes.SeedPackPurpleHaze"] = 7,
+    ["MoreSmokes.SeedPackSourDiesel"] = 7,
+    ["MoreSmokes.JointNorthernLights"] = 6,
+    ["MoreSmokes.JointPurpleHaze"] = 6,
+    ["MoreSmokes.JointSourDiesel"] = 6,
+    ["MoreSmokes.JointIndigoFog"] = 6,
+    ["MoreSmokes.BluntBackwoods"] = 6,
+    ["MoreSmokes.CannabisChocolateBar"] = 6,
+    ["MoreSmokes.CannabisBrownieB42"] = 6,
+    ["MoreSmokes.CannabisCookiesSugar"] = 6,
+    ["MoreSmokes.CannabisCookieChocolateChip"] = 6,
+    ["MoreSmokes.CannabisGummies"] = 6,
+    -- Empty vessels only. Leave SmokesKit, rolling papers and refills alone.
+    ["MoreSmokes.SmokePipe1"] = 5,
+    ["MoreSmokes.SmokePipe2"] = 5,
+    ["MoreSmokes.SmokePipe3"] = 5,
+    ["MoreSmokes.SmokePipeGlassBlue"] = 5,
+    ["MoreSmokes.SmokePipeGlassGreen"] = 5,
+    ["MoreSmokes.SmokePipeGlassYellow"] = 5,
+    ["MoreSmokes.SmokePipePink"] = 5,
+    ["MoreSmokes.Hookah1"] = 5,
+    ["MoreSmokes.Hookah2"] = 5,
+    ["MoreSmokes.Hookah3"] = 5,
+    ["MoreSmokes.Bong1v1"] = 5,
+    ["MoreSmokes.Bong1v2"] = 5,
+    ["MoreSmokes.Bong1v3"] = 5,
+    ["MoreSmokes.Bong1v4"] = 5,
+    ["MoreSmokes.Bong2v1"] = 5,
+    ["MoreSmokes.Bong2v2"] = 5,
+    ["MoreSmokes.Bong2v3"] = 5,
+    ["MoreSmokes.Bong2v4"] = 5,
+    ["MoreSmokes.Bong3v1"] = 5,
+    ["MoreSmokes.Bong3v2"] = 5,
+    ["MoreSmokes.Bong3v3"] = 5,
+    ["MoreSmokes.Bong3v4"] = 5,
+    ["MoreSmokes.Bong4v1"] = 5,
+    ["MoreSmokes.Bong4v2"] = 5,
+    ["MoreSmokes.Bong4v3"] = 5,
+    ["MoreSmokes.Bong4v4"] = 5,
+    ["MoreSmokes.Bong5"] = 5,
+}
+
+-- Drive transfers the ordinary joint and bud rolls from Green Thumb to
+-- this adapter. Never override another world's disabled loot.
+local gtRooms = { bedroom=true, livingroom=true, kitchen=true, garage=true,
+    bar=true, medical=true, shed=true }
+local possibleHome = { bedroom=true, livingroom=true, kitchen=true, garage=true,
+    shed=true, bar=true, medical=true, store=true, gasstore=true, bookstore=true,
+    library=true, all=true }
+local storage = { counter=true, overhead=true, shelves=true, metal_shelves=true,
+    sidetable=true, wardrobe=true, dresser=true, desk=true, crate=true, locker=true,
+    cardboardbox=true, smallbox=true, officedrawers=true, filingcabinet=true }
+local joints = { "GreenThumb.Joint", "MoreSmokes.JointNorthernLights",
+    "MoreSmokes.JointPurpleHaze", "MoreSmokes.JointSourDiesel", "MoreSmokes.JointIndigoFog" }
+local blunt = "MoreSmokes.BluntBackwoods"
+local ready = { [blunt] = true }
+for _, id in ipairs(joints) do ready[id] = true end
+
+local function homeDef(container)
+    if not container.getSourceGrid then return end
+    local sq = container:getSourceGrid()
+    if not sq then return end
+    local building = sq:getBuilding()
+    local def = building and building:getDef()
+    if def and def:isResidential() and not def:isShop() then return def end
+end
+
+local function addBuds(container, gt)
+    local low = gt.Min_Buds or 1
+    local high = math.max(low, gt.Max_Buds or 3)
+    for i = 1, ZombRand(low, high + 1) do container:AddItem("GreenThumb.CannabisBud") end
+end
+
+local function rollHouse(room, kind, container)
+    if not possibleHome[room] or not isServer() then return false end
+    local profile = getServerName()
+    if profile ~= "OZER4_Drive" and profile ~= "OZER4_Trio" then return false end
+    local gt = SandboxVars and SandboxVars.GreenThumb
+    if not gt or gt.SpawnRate_Container_Joint ~= 0 or gt.SpawnRate_Container_Bud ~= 0 then return false end
+    local def = homeDef(container)
+    if not def then
+        -- Outside homes keep the previous draft's two independent rolls.
+        if gtRooms[room] then
+            if ZombRand(600) == 0 then container:AddItem(joints[1]) end
+            if ZombRand(1200) == 0 then addBuds(container, gt) end
+        end
+        return false
+    end
+    -- Suppress independent ready-to-smoke rolls throughout the building, but
+    -- never put a winner in a fridge, stove, nested bag or rubbish bin.
+    if not storage[kind] or container:getContainingItem() then return true end
+    local ledger = ModData.getOrCreate("OZER4HouseSmokesV1")
+    local key = def:getX() .. ":" .. def:getY() .. ":" .. def:getX2() .. ":" .. def:getY2()
+    if ledger[key] then return true end
+    -- Record misses as well as wins. The server persists this per world,
+    -- without scanning tiles or sending a copy to each connected client.
+    ledger[key] = true
+    if ZombRand(7) >= 2 then return true end
+    local roll = ZombRand(3)
+    if roll == 0 then
+        container:AddItem(joints[ZombRand(#joints) + 1])
+    elseif roll == 1 then
+        container:AddItem(blunt)
+    else
+        addBuds(container, gt)
+    end
+    return true
+end
+
+local function addShopItem(target, fullType)
+    if fullType == "MoreSmokes.MSCigarettePack" then return true end
+    if target.home and ready[fullType] then return true end
+    local denominator = rarity[fullType]
+    if denominator and ZombRand(denominator) ~= 0 then return true end
+    return target.container:AddItem(fullType)
+end
+
+local function installShopFilter()
+    local shop = ArcadiaMoreSmokesLoot
+    if not shop or not shop.event or type(shop.onFillContainer) ~= "function" then
+        print("[OZER4Smoke] Smoke Shoppe loot callback unavailable, skipping filter")
+        return
+    end
+    local fill = shop.event
+    if fill ~= Events.OnFillContainer or type(fill.Remove) ~= "function"
+            or type(fill.Add) ~= "function" then return end
+    local original = shop.onFillContainer
+    if original == shop.ozer4FilteredLoot then return end
+    local function filtered(room, kind, container)
+        if not container or isClient() then return end
+        local home = rollHouse(room, kind, container)
+        return original(room, kind, { container = container, home = home, AddItem = addShopItem })
+    end
+    fill.Remove(original)
+    -- Smoke Shoppe removes this stored reference when its Lua is reloaded.
+    shop.onFillContainer = filtered
+    shop.ozer4FilteredLoot = filtered
+    fill.Add(filtered)
+    print("[OZER4Smoke] Commercial pack filter active; Drive homes 2/7 split equally among joints, blunts, buds; seed packs 1/7, edibles 1/6, empty vessels 1/5")
+end
+installShopFilter()

@@ -1,0 +1,206 @@
+-- Build 42.23. Only the server observes drivers and changes map objects.
+-- No client requests, shared tile-property changes, vehicle repair or position edits.
+if not isServer() then return end
+
+local props = {}
+local function allow(sheet, ids, speed, kind)
+    for _, n in ipairs(ids) do
+        props[sheet .. "_" .. tostring(n)] = { speed = speed, kind = kind }
+    end
+end
+local function bushes(sheet, first, last)
+    for n = first, last do
+        props[sheet .. "_" .. tostring(n)] = { speed = 35, kind = "bush" }
+    end
+end
+
+-- Only individual vanilla sprites. Excludes tall hedges, planted crops, trees,
+-- parking meters, overhead sign frames, multi-tile boards and fence corners.
+bushes("f_bushes_1", 0, 31)
+bushes("f_bushes_1", 96, 111)
+allow("f_bushes_2", {4,5,6,7,14,15,16,17}, 35, "bush")
+allow("vegetation_ornamental_01", {4,5,6,7,12,13}, 35, "bush")
+allow("street_decoration_01", {18,19,20,21}, 42, "mail")
+allow("street_decoration_01", {8,9,10,11}, 62, "mail")
+allow("street_decoration_01", {0,1,2,3,22}, 50, "sign")
+-- These five vanilla damaged signs still carry StopCar.
+allow("damaged_objects_01", {0,1,2,3,22}, 50, "sign")
+allow("street_decoration_01", {12}, 78, "hydrant")
+allow("fencing_01", {4,34,35,121}, 58, "west")
+allow("fencing_01", {5,32,33,120}, 58, "north")
+
+-- More Damaged Objects 1.10.8 changes the B42.23 impact rules on exactly
+-- these 25 sprites. Keep them in the sweep so we can't clear anything behind
+-- them, but let the game apply their damaged sprites instead of deleting them.
+Events.OnServerStarted.Add(function()
+    local mods = getActivatedMods()
+    local active = mods and (mods:contains("MoreDamagedObjects") or mods:contains("\\MoreDamagedObjects"))
+    for i = 0, 15 do props["f_bushes_1_" .. tostring(i)].mdo = active end
+    for _, i in ipairs({4,5,32,33,34,35,120,121}) do props["fencing_01_" .. tostring(i)].mdo = active end
+    props.street_decoration_01_12.mdo = active
+end)
+
+local abs, floor, min, max, sqrt = math.abs, math.floor, math.min, math.max, math.sqrt
+local function protected(sq)
+    return not sq or SafeHouse.getSafeHouse(sq)
+        or NonPvpZone.getNonPvpZone(sq:getX(), sq:getY())
+        or sq:getBuilding() or sq:getRoom() or sq:isUserDefinedBuilding() or sq:isUserDefinedRoom()
+        or sq:getSheetRope() or sq:getSpecialObjects():size() > 0 or sq:hasFarmingPlant()
+end
+
+local function clearSite(cell, sq, obj, kind)
+    if obj:getSquare() ~= sq or obj:getObjectIndex() < 0 or not sq:isOutside() or sq:HasTree()
+        or obj:hasModData() or obj:hasSpriteGrid() or obj:isMovedThumpable()
+        or instanceof(obj, "IsoTree") or instanceof(obj, "IsoThumpable")
+        or instanceof(obj, "IsoWorldInventoryObject") then return false end
+    -- Never roll unopened mail, discard contents or remove other containers.
+    if kind == "mail" then
+        local box = obj:getContainer()
+        if obj:getContainerCount() ~= 1 or not box or not box:isExplored() or not box:isEmpty() then return false end
+    elseif obj:getContainerCount() ~= 0 then return false end
+
+    -- A buffer protects walls, custom floors, safehouse edges and moved furniture.
+    for x = sq:getX() - 1, sq:getX() + 1 do
+        for y = sq:getY() - 1, sq:getY() + 1 do
+            local nearby = cell:getGridSquare(x, y, 0)
+            if protected(nearby) then return false end
+            local objects = nearby:getObjects()
+            for i = 0, objects:size() - 1 do
+                local other = objects:get(i)
+                if other:isMovedThumpable() or instanceof(other, "IsoThumpable") then return false end
+                local sprite = other:getSprite()
+                local name = sprite and sprite:getName()
+                if name and (string.sub(name, 1, 10) == "carpentry_" or string.sub(name, 1, 8) == "crafted_") then
+                    return false
+                end
+            end
+        end
+    end
+    -- Signs and low fences may be used as live animal tether points.
+    if kind == "west" or kind == "north" or kind == "sign" then
+        local animals = cell:getAnimals()
+        for i = 0, animals:size() - 1 do
+            if animals:get(i):getData():getAttachedTree() == obj then return false end
+        end
+    end
+    return true
+end
+
+-- Vehicle hull and bumper in world-space XY. The vertical component of
+-- the physics forward vector is Y. The ground-plane components are X and Z.
+local forward, tip
+local function sweep(v, dx, dy, distance, speed, indicated)
+    local script = v:getScript()
+    if not script then return end
+    forward = forward or Vector3f.new()
+    tip = tip or Vector3f.new()
+    v:getForwardVector(forward)
+    local fx, fy = forward:x(), forward:z()
+    local flat = sqrt(fx*fx + fy*fy)
+    if flat < 0.96 then return end
+    fx, fy = fx / flat, fy / flat
+    local alignment = (dx*fx + dy*fy) / distance
+    if abs(alignment) < 0.94 then return end
+    local sign = alignment < 0 and -1 or 1
+    fx, fy = fx * sign, fy * sign
+    local ext, com = script:getExtents(), script:getCenterOfMassOffset()
+    if not ext or not com or ext:x() < 0.7 or ext:x() > 3.6 or ext:z() < 1.2 or ext:z() > 10 then return end
+    v:getWorldPos(com:x(), com:y(), com:z() + sign * ext:z() * 0.5, tip)
+    local x, y = tip:x(), tip:y()
+    -- Refuse stale transforms and large corrections instead of clearing a path.
+    local ahead = (x - v:getX())*fx + (y - v:getY())*fy
+    if ahead < 0.45 or ahead > ext:z() * 0.85 then return end
+    local width = min(1.5, ext:x() * 0.46)
+    local reach = min(1.50, 0.26 + speed * 0.016)
+    local ex, ey = x + reach*fx, y + reach*fy
+    local wx, wy = width*abs(fy) + 0.1, width*abs(fx) + 0.1
+    local cell = getCell()
+    if not cell then return end
+    local best, target, square, rule, side
+    for tx = floor(min(x, ex)-wx), floor(max(x, ex)+wx) do
+        for ty = floor(min(y, ey)-wy), floor(max(y, ey)+wy) do
+            local sq = cell:getGridSquare(tx, ty, 0)
+            if sq then
+                local objects = sq:getObjects()
+                for i = 0, objects:size() - 1 do
+                    local obj = objects:get(i)
+                    local sprite = obj:getSprite()
+                    local spec = sprite and props[sprite:getName()]
+                    if spec then
+                        -- The fence lies on an edge, not in the middle of the square.
+                        local west, north = spec.kind == "west", spec.kind == "north"
+                        local rx = tx + (west and 0 or 0.5) - x
+                        local ry = ty + (north and 0 or 0.5) - y
+                        local along, across = rx*fx + ry*fy, ry*fx - rx*fy
+                        if along >= -0.08 and along <= reach and abs(across) <= width
+                            and (not best or along < best)
+                            and (not west or abs(fx) >= 0.6) and (not north or abs(fy) >= 0.6) then
+                            best, target, square, rule, side = along, obj, sq, spec, across
+                        end
+                    end
+                end
+            end
+        end
+    end
+    -- At most one verified object per movement sample. Do not tunnel through
+    -- a solid intervening tile to remove something on the far side.
+    if not target or rule.mdo or indicated < rule.speed then return end
+    for t = 0, best, 0.35 do
+        local q = cell:getGridSquare(floor(x + fx*t - fy*side), floor(y + fy*t + fx*side), 0)
+        if not q or (q ~= square and (q:isSolid() or q:isSolidTrans() or q:HasTree())) then return end
+    end
+    if clearSite(cell, square, target, rule.kind) then
+        -- false explicitly disables multi-square removal. Native fence destruction
+        -- would also damage adjacent segments, possibly outside the allowed zone.
+        square:transmitRemoveItemFromSquare(target, false)
+    end
+end
+
+local last = {}
+local function tick()
+    local players = getOnlinePlayers()
+    if not players then return end
+    local now = getTimestampMs()
+    local active = {}
+    for i = 0, players:size() - 1 do
+        local p = players:get(i)
+        local v = p and p:getVehicle()
+        if v and v:getDriver() == p and not p:isDead() and not v:getVehicleTowedBy() and floor(v:getZ()) == 0 then
+            local speed = abs(v:getCurrentSpeedKmHour())
+            if speed == 0 then speed = v:getSpeed2D() * 3.6 end
+            -- MP has a physical speed limit. The stock dashboard applies this
+            -- correction (120/70 on OZER4); only thresholds use the gauge value.
+            -- Require real motion even on servers with a very low speed limit.
+            local indicated = speed * min(1.8, max(1, BaseVehicle.getFakeSpeedModifier()))
+            if indicated >= 35 and speed <= 220 then
+                local x, y = v:getX(), v:getY()
+                local prev = last[v]
+                local current = prev or {}
+                if prev and prev.driver == p and now - prev.time <= 300 then
+                    local dx, dy = x-prev.x, y-prev.y
+                    local d2 = dx*dx + dy*dy
+                    if d2 > 0.0004 and d2 <= 9 then
+                        sweep(v, dx, dy, sqrt(d2), speed, indicated)
+                    end
+                end
+                -- Repeated packets at the same position do not renew a stale sample.
+                if not prev or prev.driver ~= p or prev.x ~= x or prev.y ~= y then
+                    current.x, current.y, current.driver, current.time = x, y, p, now
+                end
+                active[v] = current
+            end
+        end
+    end
+    last = active
+end
+
+local disabled = false
+Events.OnTick.Add(function()
+    if disabled then return end
+    local ok, err = pcall(tick)
+    if not ok then
+        disabled = true
+        last = {}
+        print("[OZER4Roadcraft] Roadside props disabled safely: " .. tostring(err))
+    end
+end)
