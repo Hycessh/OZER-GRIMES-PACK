@@ -1,0 +1,130 @@
+require "OZER4Cabin"
+require "Vehicles/ISUI/ISVehicleMenu"
+require "Vehicles/TimedActions/ISSwitchVehicleSeat"
+local C = OZER4Cabin
+local pending = {}
+local seq = 0
+local function label(k) return getText("UI_OZER4Cabin_" .. k) end
+local function fail(p,k) HaloTextHelper.addBadText(p,label(k)) end
+local function busy(p)
+    return p:isBlockMovement() or ISTimedActionQueue.isPlayerDoingAction(p)
+end
+
+local function complete(p,req,result)
+    if result ~= "OK" then fail(p,result) return end
+    if not C.matches(p,req) then return end
+    local v = p:getVehicle()
+    if req.kind == "move" then
+        if busy(p) or not C.available(p,v,req.seat,req.to) then fail(p,"NoSeat") return end
+        local action = ISSwitchVehicleSeat:new(p,req.to,req.seat)
+        local valid, perform = action.isValid, action.perform
+        -- Recheck THIS action before switching. Other mods and vanilla seat
+        -- changes keep their own rules. Never queue a vehicle exit or a jump.
+        function action:isValid()
+            return p:getVehicle() == v and valid(self) and C.matches(p,req)
+                and C.available(p,v,req.seat,req.to)
+        end
+        function action:perform()
+            if self:isValid() then return perform(self) end
+            fail(p,"NoSeat")
+            return self:stop()
+        end
+        ISTimedActionQueue.add(action)
+    else
+        local part = C.part(v,req.kind)
+        if not part or part:getId() ~= req.part then return end
+        local anim = req.open and "Open" or "Close"
+        v:playPartAnim(part,anim)
+        v:playPartSound(part,p,anim)
+        triggerEvent("OnContainerUpdate")
+    end
+end
+
+local function receive(module,cmd,a)
+    if module ~= C.channel or cmd ~= "reply" or type(a) ~= "table" then return end
+    local saved = pending[a.playerID]
+    if not saved or saved.req.seq ~= a.seq then return end
+    pending[a.playerID] = nil
+    local p = getSpecificPlayer(saved.index)
+    if not p or p ~= saved.player or p:getOnlineID() ~= a.playerID then return end
+    if getTimestampMs()-saved.time > 4000 then fail(p,"Changed") return end
+    complete(p,saved.req,a.result)
+end
+if C.receive then Events.OnServerCommand.Remove(C.receive) end
+C.receive = receive
+Events.OnServerCommand.Add(receive)
+
+local function submit(p,req)
+    if not C.matches(p,req) then fail(p,"Changed") return end
+    if busy(p) then fail(p,"Busy") return end
+    local v = p:getVehicle()
+    if req.kind == "move" then
+        if not C.blocked(p,v,req.seat) then fail(p,"Clear") return end
+        if not C.available(p,v,req.seat,req.to) then fail(p,"NoSeat") return end
+    elseif not C.stopped(v) then fail(p,"Stop") return end
+    if not isClient() then complete(p,req,C.apply(p,req)) return end
+    local id = p:getOnlineID()
+    local now = getTimestampMs()
+    if pending[id] and now-pending[id].time < 4000 then fail(p,"Busy") return end
+    seq = seq % 2147483647 + 1
+    req.seq = seq
+    pending[id] = {req=req,index=p:getPlayerNum(),player=p,time=now}
+    sendClientCommand(p,C.channel,"request",req)
+end
+
+local function doorSlice(p,v,seat,menu,kind,unit,icon)
+    local part = C.part(v,kind)
+    if not part then return end
+    local open = not part:getDoor():isOpen()
+    local req = {vehicle=v:getId(),seat=seat,kind=kind,part=part:getId(),open=open}
+    local text = getText("IGUI_" .. (open and "Open" or "Close") .. unit)
+    if not C.stopped(v) then text = text .. " (" .. label("Parked") .. ")" end
+    menu:addSlice(text,getTexture(icon) or getTexture("media/ui/vehicles/vehicle_lockdoors.png"),submit,p,req)
+end
+
+-- B42 queues AddUI. isReallyVisible() remains false until the next UI
+-- update. Check the commands just built for this exact occupant instead.
+-- The vanilla close path clears them, even if a mod then adds its own.
+function C.cabinWheel(p)
+    local menu = getPlayerRadialMenu(p:getPlayerNum())
+    if not menu or not menu.slices or menu:isEmpty() then return end
+    for i=1,#menu.slices do
+        local cmd = menu:getSliceCommand(i)
+        if cmd and cmd[1] and cmd[2] == p and
+            (cmd[1] == ISVehicleMenu.onShowSeatUI or cmd[1] == ISVehicleMenu.onExit) then
+            return menu
+        end
+    end
+end
+
+local function addControls(p)
+    local v = p and p:getVehicle()
+    if not v or p:isDead() or p:isAsleep() then return end
+    local seat = v:getSeat(p)
+    local menu = C.cabinWheel(p)
+    if seat < 0 or not menu then return end
+    if v:isDriver(p) then
+        doorSlice(p,v,seat,menu,"hood","Hood","Item_EngineDoor")
+        doorSlice(p,v,seat,menu,"trunk","Trunk","Item_CarTrunk")
+    end
+    if C.blocked(p,v,seat) then
+        local to = C.alternative(p,v,seat)
+        local hint = (v:isDriver(p) and not C.stopped(v)) and "LeaveWheel" or "Move"
+        local req = {vehicle=v:getId(),seat=seat,kind="move",to=to}
+        menu:addSlice(label(to and hint or "NoSeat"),
+            getTexture("media/ui/vehicles/vehicle_changeseats.png"),submit,p,req)
+    end
+end
+
+-- Chain the menu built by the base game, tow trucks and other vehicle mods.
+-- Leave E and all automatic actions untouched, especially driver's braking.
+C.addControls = addControls
+if not C.menuInstalled then
+    local previous = ISVehicleMenu.showRadialMenu
+    ISVehicleMenu.showRadialMenu = function(p,...)
+        local result = previous(p,...)
+        C.addControls(p)
+        return result
+    end
+    C.menuInstalled = true
+end

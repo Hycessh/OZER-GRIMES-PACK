@@ -1,0 +1,9 @@
+name=OZER GRIMES | Road Ahead
+id=OZER4RoadAhead
+versionMin=42.23.0
+modversion=0.2.0
+author=OZER4
+require=\MPOptimizer
+loadModAfter=\MPOptimizer
+description=Тест для коопа B42.23.0 с PZO 5.6.2. Приоритет участков карты по ходу машины, повторная проверка пропущенного транспорта и зомби. Управление и физика не меняются.
+

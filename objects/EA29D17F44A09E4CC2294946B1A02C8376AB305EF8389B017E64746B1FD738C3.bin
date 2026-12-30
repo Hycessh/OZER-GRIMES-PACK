@@ -1,0 +1,87 @@
+-- The server owns the seat state. Show success only after its reply.
+if not isClient() then return end
+require "OZER4Belts"
+require "OZER4CabinClient"
+require "Vehicles/ISUI/ISVehicleMenu"
+local B = OZER4Belts
+local function text(key) return getText("UI_OZER4Belt_" .. key) end
+local function set(p, v, seat, on)
+    if not B.matches(p,v,seat) then return end
+    sendClientCommand(p, B.channel, "set", {car=v:getId(), seat=seat, on=on})
+end
+local function reply(module, command, a)
+    if module ~= B.channel or (command ~= "state" and command ~= "bruise") or type(a) ~= "table" then return end
+    for i = 0, getNumActivePlayers() - 1 do
+        local p = getSpecificPlayer(i)
+        local v = p and p:getVehicle()
+        if command == "bruise" then
+            if p and p:getOnlineID() == a.id and not p:isDead() then
+                HaloTextHelper.addBadText(p,text(a.hard and "BruiseHeavy" or "Bruise"))
+                return
+            end
+        elseif v and p:getOnlineID() == a.id and v:getId() == a.car and B.matches(p,v,a.seat) then
+            if a.on == true and a.supported then
+                B.seats[p] = {v=v,seat=a.seat,id=a.id}
+                HaloTextHelper.addGoodText(p,text("On"))
+            else
+                B.clear(p)
+                HaloTextHelper.addBadText(p,text(a.supported and "Off" or "Unsupported"))
+            end
+            return
+        end
+    end
+end
+if B.reply then Events.OnServerCommand.Remove(B.reply) end
+B.reply = reply
+Events.OnServerCommand.Add(reply)
+
+function B.addSlice(p)
+    local v = p and p:getVehicle()
+    if not v or p:isAsleep() then return end
+    local seat = v:getSeat(p)
+    if not B.matches(p,v,seat) then return end
+    local menu = OZER4Cabin.cabinWheel(p)
+    if not menu then return end
+    for i=1,#menu.slices do
+        local cmd = menu:getSliceCommand(i)
+        if cmd and cmd[1] == B.toggleRequest then return end
+    end
+    local on = B.buckled(p,v)
+    local icon = getTexture("Item_Belt") or getTexture("media/ui/vehicles/vehicle_lockdoors.png")
+    menu:addSlice(text(on and "Release" or "Fasten"),icon,B.toggleRequest,p,v,seat,not on)
+end
+B.toggleRequest = set
+
+-- Keyboard player only. Uses the same seat checks and server acknowledgement.
+-- Semicolon is True Smoking's stop key. Use the adjacent apostrophe instead.
+local defaultKey = Keyboard and Keyboard.KEY_APOSTROPHE or 40
+local options = PZAPI and PZAPI.ModOptions
+if options and options.getOptions and options.create then
+    local group = options:getOptions("OZER4Roadcraft") or options:create("OZER4Roadcraft","OZER GRIMES | Roadcraft")
+    B.bind = group:getOption("toggleBelt") or group:addKeyBind("toggleBelt",text("Toggle"),defaultKey)
+end
+local function hotkey(key)
+    local bound = B.bind and B.bind:getValue() or defaultKey
+    if not bound or bound <= 0 or key ~= bound then return end
+    if ISChat and ISChat.focused then return end
+    local core = getCore()
+    if core and core.isDoingTextEntry and core:isDoingTextEntry() then return end
+    local speed = UIManager.getSpeedControls()
+    if speed and speed:getCurrentGameSpeed()==0 then return end
+    local p = getSpecificPlayer(0)
+    local v = p and p:getVehicle()
+    if not v or p:isAsleep() or p:isDead() then return end
+    set(p, v, v:getSeat(p), not B.buckled(p,v))
+end
+if B.hotkey then Events.OnKeyPressed.Remove(B.hotkey) end
+B.hotkey = hotkey
+Events.OnKeyPressed.Add(hotkey)
+if not B.menuHook then
+    local previous = ISVehicleMenu.showRadialMenu
+    B.menuHook = function(p,...)
+        local result = previous(p,...)
+        B.addSlice(p)
+        return result
+    end
+    ISVehicleMenu.showRadialMenu = B.menuHook
+end

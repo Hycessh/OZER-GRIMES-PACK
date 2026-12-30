@@ -1,0 +1,179 @@
+-- OZER4 Road Ahead / Let Me Drive 0.5.0, B42.23 co-op host.
+-- Pick a few already queued road chunks. The native gate still owns
+-- insertion, drains, per-chunk order, stale checks, and the time budget.
+if not isServer() or OZER4HostQueueLoaded then return end
+OZER4HostQueueLoaded=true
+
+local function fromFile(f,name)
+    if type(f)~="function" then return false end
+    local source=getFilenameOfClosure(f)
+    return type(source)=="string" and string.sub(string.lower(source),-#name)==name
+end
+
+local function roadPriority(mod,host)
+    local q=host.queue
+    local Q=mod.Queue
+    if not Q or not getOnlinePlayers or type(q.buckets)~="table" or type(q.n)~="number"
+        or not fromFile(Q.anyKey,"letmedrive_1_queue.lua") then return nil end
+    local stock=Q.anyKey
+    local floor,sqrt=math.floor,math.sqrt
+    local picks={0,0}
+    local count,used,streak,chosen=0,0,0,0
+    local tracks={}
+    local cursor=0
+    local function tryChunk(x,y)
+        -- 8 tiles and the numeric key are specific to this LMD release.
+        local wx,wy=floor(x/8),floor(y/8)
+        local k=wx*1000000+wy
+        local b=q.buckets[k]
+        if b and not b.dead and b.wx==wx and b.wy==wy and (count==0 or picks[1]~=k) then
+            count=count+1
+            picks[count]=k
+        end
+    end
+    local function gather(now)
+        local players=getOnlinePlayers()
+        local n=players and players:size() or 0
+        if n<1 then return end
+        local best=-1
+        local bx,by,hx,hy
+        -- Four slots examined per eligible tick at most. Rotate the first
+        -- choice across cars; retain only IDs and coordinates, no objects.
+        local first=cursor%n
+        for offset=0,math.min(4,n)-1 do
+            local i=(first+offset)%n
+            local p=players:get(i)
+            local v=p and p:getVehicle()
+            if v and v:getDriver()==p then
+                local id=v:getId()
+                local x,y=v:getX(),v:getY()
+                local last=tracks[i]
+                if not last then last={} tracks[i]=last end
+                if best<0 and last.id==id and id>=0 then
+                    local dt=now-last.t
+                    local dx,dy=x-last.x,y-last.y
+                    local d2=dx*dx+dy*dy
+                    -- Derive the actual trajectory from server positions.
+                    -- Reject stationary jitter, teleports and stale headings.
+                    if dt>=50 and dt<=650 and d2>0.000016*dt*dt and d2<0.0036*dt*dt then
+                        local len=sqrt(d2)
+                        best,bx,by,hx,hy=i,x,y,dx/len,dy/len
+                    end
+                end
+                last.id,last.x,last.y,last.t=id,x,y,now
+            else
+                tracks[i]=nil
+            end
+        end
+        cursor=(best>=0 and best+1 or first+1)%n
+        if best<0 then return end
+        -- At most 17 O(1) lookups, no queue sweep. Sample the centre line
+        -- first, then both verges. Do not generate or request any chunks.
+        for d=0,48,6 do
+            tryChunk(bx+hx*d,by+hy*d)
+            if count>=2 then return end
+        end
+        for d=8,32,8 do
+            tryChunk(bx+hx*d-hy*5,by+hy*d+hx*5)
+            if count>=2 then return end
+            tryChunk(bx+hx*d+hy*5,by+hy*d-hx*5)
+            if count>=2 then return end
+        end
+    end
+    local function choose(queue)
+        if queue~=q then return stock(queue) end
+        -- One ordinary pick after at most two road picks, even when a
+        -- costly chunk takes several ticks to finish.
+        if streak<2 then
+            while used<count do
+                used=used+1
+                local k=picks[used]
+                local b=q.buckets[k]
+                if b and not b.dead then
+                    streak=streak+1
+                    chosen=chosen+1
+                    return k
+                end
+            end
+        end
+        streak=0
+        return stock(q)
+    end
+    Q.anyKey=choose
+    local disabled=false
+    return function(now,enabled)
+        used,count=0,0
+        if enabled and not disabled and host.queue==q and q.n>=8 and Q.anyKey==choose then
+            local ok,err=pcall(gather,now)
+            if not ok then
+                disabled,count=true,0
+                Q.anyKey=stock
+                print("[OZER4Queue] priority disabled: "..tostring(err))
+            end
+        end
+        return chosen
+    end
+end
+
+local function install()
+    local mod=LetMeDrive
+    if not mod or not getModInfoByID or not getFilenameOfClosure then return false end
+    local info=getModInfoByID("LetMeDrive")
+    if not info or not info.getModVersion or info:getModVersion()~="0.5.0" then return false end
+    local scheduler=mod.Scheduler
+    local host=mod.Gate and mod.Gate.state
+    local config=mod.Config
+    if not scheduler or not host or not host.installed or not config or
+        not host.sched or not host.queue or type(host.queue.depth)~="number" then return false end
+    local original=scheduler.budget
+    if not fromFile(original,"letmedrive_2_scheduler.lua") then return false end
+    local prepare=roadPriority(mod,host)
+    print("[OZER4Queue] roadPriority="..tostring(prepare~=nil))
+    local healthy,starved,raised,peak,nextReport,previous=0,0,0,0,0,0
+    local function budget(state,cfg,paused,inGame,elapsed,arrivals)
+        local ms=original(state,cfg,paused,inGame,elapsed,arrivals)
+        if state~=host.sched or cfg~=config then return ms end
+        local n=host.queue and host.queue.depth or 0
+        local now=host.lastTick or 0
+        if not inGame or paused or not host.deferring or not cfg.enabled or not cfg.smoothing
+            or not elapsed or elapsed<85 or elapsed>108 or n<1 or cfg.maxBudgetMs<=0 then
+            healthy,starved=0,0
+            if prepare then prepare(now,false) end
+            return ms
+        end
+        -- A burst suspends drains for this tick but does not erase the
+        -- cadence history. Only healthy non-burst ticks earn the floor.
+        if arrivals>=cfg.arrivalGate then
+            if prepare then prepare(now,false) end
+            return ms
+        end
+        if healthy<4 then healthy=healthy+1 end
+        if ms<1 then starved=starved+1 else starved=0 end
+        if healthy>=4 and (starved>=3 or n>=512) then
+            local floor=math.min(cfg.maxBudgetMs,n>=2048 and 4 or (n>=512 and 2 or 1))
+            if floor>ms then
+                ms=floor
+                raised=raised+1
+            end
+        end
+        -- The gate starts its timer before calling budget(). Priority work
+        -- runs inside that timer and only on ticks able to drain.
+        local chosen=prepare and prepare(now,ms>=2 and n>=512 and not host.hasPlayer) or 0
+        if n>peak then peak=n end
+        if (raised>=10 or chosen-previous>=10) and now>=nextReport then
+            print("[OZER4Queue] assistedTicks="..raised.." peakPending="..peak
+                .." roadPicks="..(chosen-previous).." pending="..n)
+            raised,peak,nextReport,previous=0,0,now+60000,chosen
+        end
+        return ms
+    end
+    scheduler.budget=budget
+    return true
+end
+local tried=false
+Events.OnServerStarted.Add(function()
+    if tried then return end
+    tried=true
+    print("[OZER4Drive] serverQueue="..tostring(install()))
+end)
+

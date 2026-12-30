@@ -1,0 +1,66 @@
+require "OZER4CabinClient"
+require "Vehicles/TimedActions/ISExitVehicle"
+require "Vehicles/TimedActions/ISOpenVehicleDoor"
+require "Vehicles/TimedActions/ISUnlockVehicleDoor"
+local C=OZER4Cabin
+local function speed(v)
+    return math.abs(v:getCurrentSpeedKmHour())*math.max(1,BaseVehicle.getFakeSpeedModifier())
+end
+local function clear(p,v,n)
+    if not p or p:isDead() or p:isAsleep() or p:getVehicle()~=v or n<1
+        or v:getSeat(p)~=n or v:getCharacter(n)~=p or v:isDriver(p)
+        or v:getUpVectorDot()<0.86 or speed(v)>10 or C.blocked(p,v,n) then return false end
+    return true
+end
+local function feedback(p)
+    HaloTextHelper.addBadText(p,getText("UI_OZER4Cabin_Unsafe"))
+end
+local function exit(p,v,seat)
+    if not clear(p,v,seat) or p:isBlockMovement() or ISTimedActionQueue.isPlayerDoingAction(p) then
+        feedback(p); return
+    end
+    local part=v:getPassengerDoor(seat)
+    local door=part and part:getInventoryItem() and part:getDoor()
+    if door and not door:isOpen() then
+        if door:isLocked() then ISTimedActionQueue.add(ISUnlockVehicleDoor:new(p,part)) end
+        ISTimedActionQueue.add(ISOpenVehicleDoor:new(p,v,part))
+    end
+    -- Only this passenger action accepts a walking-speed car. Use the normal
+    -- exit animation, movement check, seat and VehicleExit network packet.
+    local a=ISExitVehicle:new(p)
+    local nativePerform,nativeStop=a.perform,a.stop
+    a.vehicle=v
+    function a:isValid()
+        if not clear(p,v,seat) then return false end
+        if not door then return true end
+        return v:getPassengerDoor(seat)==part and part:getDoor()==door and door:isOpen()
+    end
+    function a:stop()
+        if p:getVehicle()==v and v:getSeat(p)==seat then return nativeStop(self) end
+        p:clearVariable("bExitingVehicle")
+        p:clearVariable("ExitAnimationFinished")
+        ISBaseTimedAction.stop(self)
+    end
+    function a:perform()
+        if self:isValid() then return nativePerform(self) end
+        feedback(p)
+        return self:stop()
+    end
+    ISTimedActionQueue.add(a)
+    -- Do not reach from outside to close a departing car's door.
+end
+if C and C.addControls and not C.rollingMenu then
+    local previous=C.addControls
+    C.addControls=function(p)
+        previous(p)
+        local v=p and p:getVehicle()
+        if not v or v:isDriver(p) then return end
+        local n=v:getSeat(p)
+        if speed(v)<0.8 or not clear(p,v,n) then return end
+        local m=C.cabinWheel(p)
+        if m then
+            m:addSlice(getText("UI_OZER4Cabin_SlowExit"),getTexture("media/ui/vehicles/vehicle_exit.png"),exit,p,v,n)
+        end
+    end
+    C.rollingMenu=true
+end

@@ -1,0 +1,42 @@
+-- Client test. DYNAMO reads PanicShock on every render, including after
+-- ModOptions:load. Keep the dark style and all non-shock channels intact.
+local function install()
+    local mod = TheDarkestWay
+    if not mod or type(mod.getOption) ~= "function" then return end
+    if mod.getOption == mod.OZER4ShockRead then return end
+    local get = mod.getOption
+    local reported = false
+    local function read(key, fallback)
+        local value = get(key, fallback)
+        if key == "PanicShock" and value and get("PanicShockStyle", 0) == 0 then
+            if not reported then
+                print("[OZER4Flash] suppressed DYNAMO white shock option")
+                reported = true
+            end
+            return false
+        end
+        return value
+    end
+    mod.OZER4ShockRead = read
+    mod.getOption = read
+    -- Reflect the default once in the control. Do not write ModOptions.ini.
+    if get("PanicShockStyle", 0) == 0 then
+        local api = PZAPI and PZAPI.ModOptions
+        local group = api and api.getOptions and api:getOptions("TheDarkestWay")
+        local shock = group and group:getOption("PanicShock")
+        if shock and shock.getValue and shock.setValue and shock:getValue() then
+            shock:setValue(false)
+        end
+        if mod.Config then mod.Config.PanicShock = false end
+    end
+    print("[OZER4Flash] DYNAMO white shock guard active")
+end
+Events.OnGameStart.Add(install)
+if Events.OnCreatePlayer then Events.OnCreatePlayer.Add(install) end
+
+-- For the diagnostic build only. No positions, player names or menu writes.
+if Events.OnThunderEvent then
+    Events.OnThunderEvent.Add(function(_, y, strike, light, rumble)
+        if light then print("[OZER4Flash] weather lightning event") end
+    end)
+end

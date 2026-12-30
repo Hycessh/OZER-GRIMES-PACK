@@ -1,0 +1,58 @@
+-- VASinked B42 submits a second timed action on each viewer for a
+-- remote window. On 42.23 the owner and server already handle completion.
+-- Interpolate the remote glass only. Never send a second action or setOpen.
+if isServer() then return end
+require "Vehicles/TimedActions/ISOpenCloseVehicleWindow"
+local action=ISOpenCloseVehicleWindow
+local animation={}
+local function tick()
+    local dt=getGameTime():getMultiplier()
+    local playing=false
+    for i=#animation,1,-1 do
+        local a=animation[i]
+        a.progress=a.progress+dt
+        local w=a.part:getWindow()
+        if not w or w~=a.window or not a.vehicle:getCurrentSquare() or w:isDestroyed() then
+            table.remove(animation,i)
+        elseif w:isOpen()==a.goal or a.progress>a.duration+18 then
+            w:setOpenDelta(w:isOpen() and 1 or 0)
+            table.remove(animation,i)
+        else
+            local t=math.min(1,a.progress/a.duration)
+            w:setOpenDelta(a.goal and t or 1-t)
+            playing=true
+        end
+    end
+    if not playing then Events.OnTick.Remove(tick) end
+end
+local function reset()
+    if #animation>0 then Events.OnTick.Remove(tick) end
+    animation={}
+end
+local function install()
+    if not action or action.OZER4VisualWindows or not isClient() then return end
+    local prev=action.new
+    -- NetTimedAction.set collects raw fields named after the parameters of
+    -- this outer constructor. Keep the three B42 names and their order.
+    -- VASinked's optional fourth argument belongs to local viewers only.
+    function action:new(character,part,open,...)
+        local net=...
+        local a=prev(self,character,part,open,...)
+        if not a or not a.net or not net or not character or character:isLocalPlayer() or
+           not a.vehicle or not part or not part:getWindow() then return a end
+        a.ignoreAction=true
+        local fresh=#animation==0
+        for i=#animation,1,-1 do
+            if animation[i].part==part then table.remove(animation,i) end
+        end
+        if #animation<32 then
+            animation[#animation+1]={window=part:getWindow(), part=part,vehicle=a.vehicle,
+                goal=open==true,duration=math.max(1,a.maxTime or 50),progress=0}
+            if fresh then Events.OnTick.Add(tick) end
+        end
+        return a
+    end
+    action.OZER4VisualWindows=true
+end
+Events.OnGameStart.Add(install)
+if Events.OnDisconnect then Events.OnDisconnect.Add(reset) end
