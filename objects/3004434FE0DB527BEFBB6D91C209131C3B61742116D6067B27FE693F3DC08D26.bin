@@ -1,0 +1,107 @@
+-- DIY Gear 1.3.1 + Vanilla Weapons Plus / Gunworks, shared client and host.
+-- Leave DW's recipes, wear counters and animation handlers installed. Only
+-- Gunworks should restore a ranged weapon's stats when attachments change.
+local function install()
+    local dw = DIYWeapons
+    local tools = MarzVanillaGuns_AttachAndDetach
+    if not dw or dw.ozerGunworks or not dw.onAttachSuppressor or not dw.getSuppressor
+        or not tools or not tools.requiredTools or not ISUpgradeWeapon then return end
+    local factory = require("WeaponSystems/Utils/StatsFactory")
+    local sync = require("WeaponSystems/Utils/StatsSync")
+    if not factory or not factory.RegisterModifierLayer or not factory.ReapplyAllModifiers
+        or not sync or not sync.SendToClients then return end
+
+    local marz = {
+        ["Base.Pistol_Silencer"] = true, ["Base.Heavy_Pistol_Silencer"] = true,
+        ["Base.AR_Silencer"] = true
+    }
+    local function hasMarz(gun)
+        local part = gun:getWeaponPart("Muzzle")
+        return part and marz[part:getFullType()]
+    end
+    local function diy(gun)
+        local part = gun:getWeaponPart("Canon")
+        return part and dw.Suppressors[part:getFullType()] and part or nil
+    end
+    local function isGun(item)
+        return item and instanceof(item,"HandWeapon") and item:isRanged()
+    end
+    -- Store only the applied type, not a reference to the gun or player.
+    -- Gunworks restores the gun with its ordinary parts before running layers.
+    local key = "O4_DIYApplied"
+    local function relevant(gun)
+        return isGun(gun) and (diy(gun) ~= nil or gun:getModData()[key] ~= nil)
+    end
+    local function modifiers(gun)
+        local part = diy(gun)
+        local name = part and not hasMarz(gun) and part:getFullType() or nil
+        gun:getModData()[key] = name
+        local config = name and dw.Suppressors[name]
+        if not config then return nil end
+        return {function(w)
+            w:setSoundRadius(math.floor(w:getSoundRadius() * (1 - config.reduction) + 0.5))
+            w:setMaxRange(w:getMaxRange() * (1 - (config.rangeCut or 0)))
+            if config.sound and getScriptManager():getGameSound(config.sound) then
+                w:setSwingSound(config.sound)
+            end
+        end}
+    end
+    factory.RegisterModifierLayer("OZER4_DIY",modifiers,
+        {SoundRadius=true, SwingSound=true, MaxRange=true},relevant)
+
+    -- DW calls refresh even for a normal gun on every swing. Leave those
+    -- guns entirely alone. Rebuild only on attach, removal or breakage.
+    dw.refreshWeapon = function(gun)
+        if not isGun(gun) then return end
+        local part = diy(gun)
+        local name = part and not hasMarz(gun) and part:getFullType() or nil
+        if gun:getModData()[key] ~= name then factory.ReapplyAllModifiers(gun) end
+    end
+
+    -- Marz uses Muzzle, DW uses Canon. Game slots alone allow two silencers.
+    -- Check recipes at selection AND completion before consuming the part.
+    local oldTest = dw.canAttachSuppressor
+    dw.canAttachSuppressor = function(item, character)
+        if isGun(item) and hasMarz(item) then return false end
+        return oldTest(item,character)
+    end
+    local function recipe(original, attaching)
+        return function(data, character)
+            local inputs = data:getAllKeepInputItems()
+            local gun
+            for i=0,inputs:size()-1 do
+                local item = inputs:get(i)
+                if isGun(item) then gun = item end
+            end
+            if not gun or (attaching and not dw.canAttachSuppressor(gun,character)) then return end
+            local before = diy(gun)
+            local result = original(data,character)
+            if isServer() and character and before ~= diy(gun) then sync.SendToClients(character,gun) end
+            return result
+        end
+    end
+    dw.onAttachSuppressor = recipe(dw.onAttachSuppressor,true)
+    dw.onRemoveSuppressor = recipe(dw.onRemoveSuppressor,false)
+
+    local required = tools.requiredTools
+    tools.requiredTools = function(player,gun,part)
+        if gun and part and marz[part:getFullType()] and diy(gun) then return false end
+        return required(player,gun,part)
+    end
+    local function checkUpgrade(old)
+        return function(action,...)
+            local name = action.outcomeFullType or (action.part and action.part:getFullType())
+            if marz[name] and action.weapon and diy(action.weapon) then return false end
+            return old(action,...)
+        end
+    end
+    ISUpgradeWeapon.isValid = checkUpgrade(ISUpgradeWeapon.isValid)
+    ISUpgradeWeapon.complete = checkUpgrade(ISUpgradeWeapon.complete)
+    dw.ozerGunworks = true
+end
+
+-- The two Workshop mods may load before or after this file.
+Events.OnGameBoot.Add(install)
+Events.OnInitGlobalModData.Add(install)
+Events.OnGameStart.Add(install)
+if isServer() and Events.OnServerStarted then Events.OnServerStarted.Add(install) end
