@@ -1,0 +1,60 @@
+-- Follow Arcadia's successful one-shot effect instead of processing puffs,
+-- vanilla OnEat callbacks, nicotine levels or the visual high timer.
+require "OZER4Habit"
+local H=OZER4Habit
+if H.clientLoaded then return end
+H.clientLoaded=true
+
+function H.notify(player, notice)
+    if not player or not notice or notice=="" or player:isDead() then return end
+    player:setHaloNote(getText("UI_OZER4Habit_"..notice))
+end
+
+local function applied(smoke, entry)
+    if not entry or entry.cannabisDose~=1 then return end
+    local item=smoke.item
+    local player=smoke.player
+    if not item or not player or not player:isLocalPlayer() or player:isDead() then return end
+    local id=item:getID()
+    if isClient() then
+        sendClientCommand(player,H.channel,"Used",{id=id})
+    else
+        H.record(player,id)
+    end
+end
+
+local function attach()
+    local effects=Arcadia_MS_SmokingEffects
+    if H.adapter or not effects or type(effects.apply)~="function" then return end
+    local apply=effects.apply
+    H.adapter=function(smoke,entry)
+        local done=apply(smoke,entry)
+        if done==true then applied(smoke,entry) end
+        return done
+    end
+    effects.apply=H.adapter
+    print("[OZER4Habit] smoking effects linked")
+end
+local function receive(module,cmd,args)
+    if module~=H.channel or cmd~="State" or not args or not isClient() then return end
+    for i=0,getNumActivePlayers()-1 do
+        local player=getSpecificPlayer(i)
+        if player and player:getOnlineID()==args.owner and not player:isDead() then
+            local md=player:getModData()
+            if args.clear then md[H.key]=nil
+            elseif type(args.since)=="number" then
+                local s={}
+                for k,v in pairs(args) do
+                    if k~="owner" and type(v)=="number" then s[k]=v end
+                end
+                md[H.key]=s
+            end
+            H.notify(player,args.notice)
+            return
+        end
+    end
+end
+Events.OnServerCommand.Add(receive)
+Events.OnCreatePlayer.Add(attach)
+Events.OnGameStart.Add(attach)
+attach()

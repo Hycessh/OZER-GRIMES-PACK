@@ -1,0 +1,2 @@
+OZER4Traits = OZER4Traits or {}
+OZER4Traits.CANNABIS = CharacterTrait.register("ozer4:ozercannabis")

@@ -1,0 +1,12 @@
+module OZER4
+{
+    character_trait_definition ozer4:ozercannabis
+    {
+        IsProfessionTrait = false,
+        DisabledInMultiplayer = false,
+        CharacterTrait = ozer4:ozercannabis,
+        Cost = -5,
+        UIName = UI_trait_ozercannabis,
+        UIDescription = UI_trait_ozercannabisdesc,
+    }
+}

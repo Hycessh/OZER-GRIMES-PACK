@@ -1,0 +1,21 @@
+require "OZER4Habit"
+local H=OZER4Habit
+if not isServer() or H.serverLoaded then return end
+local catalog=require "Arcadia_MS_SmokingCatalog"
+H.serverLoaded=true
+
+local function receive(module,cmd,player,args)
+    if module~=H.channel or cmd~="Used" or not player or player:isDead() then return end
+    if type(args)~="table" or type(args.id)~="number" then return end
+    local id=args.id
+    if id~=id or id< -2147483648 or id>2147483647 or id~=math.floor(id) then return end
+    -- The sender, inventory item and Workshop catalog determine the result.
+    -- No client-selected player, addiction score, timestamps or trait edits.
+    if not TrueSmoking or not TrueSmoking.getItemFromPlayerContainers then return end
+    local item=TrueSmoking.getItemFromPlayerContainers(player,id)
+    if not item or item:getID()~=id then return end
+    local entry=catalog.get(item:getFullType())
+    if not entry or entry.cannabisDose~=1 or not entry.effectCallback then return end
+    H.record(player,id)
+end
+Events.OnClientCommand.Add(receive)

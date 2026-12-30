@@ -1,0 +1,22 @@
+{
+  "UI_OZER4Floor_Title": "Floor attack highlights",
+  "UI_OZER4Floor_Enable": "Refine outlines",
+  "UI_OZER4Floor_Head": "Head",
+  "UI_OZER4Floor_Body": "Body",
+  "UI_OZER4Floor_Leg": "Legs",
+  "UI_OZER4Floor_Miss": "Miss",
+  "UI_OZER4Floor_HideMiss": "Hide misses",
+  "UI_OZER4Gear_Hide": "Show worn items in the equipment panel and hide them in the character inventory list.",
+  "UI_OZER4Gear_Scale": "Change the size of the equipment panel and its slots.",
+  "UI_OZER4Gear_Pad": "Controller button to open and close the equipment panel.",
+  "UI_trait_ozercannabis": "Cannabis dependence",
+  "UI_trait_ozercannabisdesc": "After 8 hours without cannabis, stress, boredom and unhappiness rise. Fatigue builds faster on days 2 and 3. Dependence ends after 50 days without use. Smoking 8 servings within 72 hours can also trigger this trait during play.",
+  "UI_OZER4Habit_Warning": "Cannabis cravings are building",
+  "UI_OZER4Habit_Gained": "You developed cannabis dependence",
+  "UI_OZER4Habit_Reset": "Cravings eased. The 50-day countdown has restarted",
+  "UI_OZER4Habit_Onset": "Craving cannabis. Stress and boredom are rising",
+  "UI_OZER4Habit_Peak": "Stronger cravings. You tire faster",
+  "UI_OZER4Habit_Ease": "Three days without cannabis. Cravings are easing",
+  "UI_OZER4Habit_Late": "One week without cannabis. Cravings are much weaker",
+  "UI_OZER4Habit_Clear": "50 days without cannabis. Dependence has ended"
+}
