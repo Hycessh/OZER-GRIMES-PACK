@@ -1,0 +1,50 @@
+-- Match the vanilla back-slot sound on attach and detach.
+if ATWOB and ATWOB.SLOT_TYPE == "ATWOB_Back2" then
+    local sounds = WeaponAttachmentPoint_SlotTypeToParameterValue
+    if sounds and sounds[ATWOB.SLOT_TYPE] == nil then sounds[ATWOB.SLOT_TYPE] = sounds.Back end
+end
+
+local mods = getActivatedMods()
+if not (mods:contains("EQUIPMENT_UI") or mods:contains("\\EQUIPMENT_UI")) then return end
+local ui = require("EquipmentUI/EquipmentUI")
+local ver = ui and ui.version
+if not ver or ver.major ~= 2 or ver.minor ~= 3 or ver.revision ~= 1 then return end
+local display = require("EquipmentUI/UI/BodySlotDisplay")
+if not display or display.ozer4Linked or not display.prerender then return end
+display.ozer4Linked = true
+
+-- A new page may inherit an existing hotbar after rebuilding the inventory.
+-- Only release the old callback if it came from this display adapter.
+local render = display.prerender
+function display:prerender()
+    local owner = GetPlayerEquipmentUi and GetPlayerEquipmentUi(self.playerNum)
+    if owner and owner.clothingPanel and owner.clothingPanel ~= self then return end
+    local actor = getSpecificPlayer(self.playerNum)
+    if not actor then return end
+    self.char = actor
+    local bar = getPlayerHotbar(self.playerNum)
+    if bar and bar.chr and bar.chr ~= actor then return end
+    if self.ozer4Bar ~= bar then
+        local old = self.ozer4Bar
+        if old and old.ozer4Display == self and old.ozer4Link == old.notloc_onRefresh then
+            old.notloc_onRefresh, old.ozer4Display, old.ozer4Link = nil, nil, nil
+        end
+        self.ozer4Bar = bar
+        if bar then
+            for _, slot in ipairs(self.hotbarSlots) do slot.hotbar = bar end
+            for _, slot in ipairs(self.hotbarSlotPool) do slot.hotbar = bar end
+        end
+    end
+    if bar and bar.ozer4Display ~= self and bar.ozer4Link == bar.notloc_onRefresh then
+        bar.notloc_onRefresh = nil
+    end
+    local unbound = bar and not bar.notloc_onRefresh
+    render(self)
+    if unbound and bar.notloc_onRefresh then
+        bar.ozer4Display, bar.ozer4Link = self, bar.notloc_onRefresh
+    end
+    -- A Strength change can add/remove Back 2 outside the usual refresh event.
+    if bar and bar.availableSlot and #self.hotbarSlots ~= #bar.availableSlot then
+        self:updateHotbarSlots(bar)
+    end
+end

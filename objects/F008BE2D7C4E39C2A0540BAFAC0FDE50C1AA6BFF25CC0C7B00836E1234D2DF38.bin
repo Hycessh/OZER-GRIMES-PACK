@@ -1,0 +1,51 @@
+-- The server owns the seat state. Show success only after its reply.
+if not isClient() then return end
+require "OZER4Belts"
+require "Vehicles/ISUI/ISVehicleMenu"
+local B = OZER4Belts
+local function text(key) return getText("UI_OZER4Belt_" .. key) end
+local function set(p, v, seat, on)
+    if not B.matches(p,v,seat) then return end
+    sendClientCommand(p, B.channel, "set", {car=v:getId(), seat=seat, on=on})
+end
+local function reply(module, command, a)
+    if module ~= B.channel or command ~= "state" or type(a) ~= "table" then return end
+    for i = 0, getNumActivePlayers() - 1 do
+        local p = getSpecificPlayer(i)
+        local v = p and p:getVehicle()
+        if v and p:getOnlineID() == a.id and v:getId() == a.car and B.matches(p,v,a.seat) then
+            if a.on == true and a.supported then
+                B.seats[p] = {v=v,seat=a.seat,id=a.id}
+                HaloTextHelper.addGoodText(p,text("On"))
+            else
+                B.clear(p)
+                HaloTextHelper.addBadText(p,text(a.supported and "Off" or "Unsupported"))
+            end
+            return
+        end
+    end
+end
+if B.reply then Events.OnServerCommand.Remove(B.reply) end
+B.reply = reply
+Events.OnServerCommand.Add(reply)
+
+function B.addSlice(p)
+    local v = p and p:getVehicle()
+    if not v or p:isAsleep() then return end
+    local seat = v:getSeat(p)
+    if not B.matches(p,v,seat) then return end
+    local menu = getPlayerRadialMenu(p:getPlayerNum())
+    if not menu or not menu:isReallyVisible() or menu:isEmpty() then return end
+    local on = B.buckled(p,v)
+    local icon = getTexture("Item_Belt") or getTexture("media/ui/vehicles/vehicle_lockdoors.png")
+    menu:addSlice(text(on and "Release" or "Fasten"),icon,set,p,v,seat,not on)
+end
+if not B.menuHook then
+    local previous = ISVehicleMenu.showRadialMenu
+    B.menuHook = function(p,...)
+        local result = previous(p,...)
+        B.addSlice(p)
+        return result
+    end
+    ISVehicleMenu.showRadialMenu = B.menuHook
+end

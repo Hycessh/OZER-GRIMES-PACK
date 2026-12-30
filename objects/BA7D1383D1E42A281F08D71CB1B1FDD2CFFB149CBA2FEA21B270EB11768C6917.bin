@@ -1,0 +1,477 @@
+-- OZER4 Fieldcraft | B42.23. Client visuals only. No hit simulation,
+-- packets, body damage, inventory objects or replacement of vanilla blood.
+if isServer() then return end
+local min,max,abs,sqrt,floor=math.min,math.max,math.abs,math.sqrt,math.floor
+local sin,cos=math.sin,math.cos
+local sprays={}
+local jets={}
+local flesh={}
+local minStrength=7
+local liveLimit=15
+local perSecond=24
+local shotgunLimit=24
+local shotgunPerSecond=36
+local piecesIssued=0
+local lastShells={}
+local function loadJets()
+    for k=1,4 do
+        jets[k]=getTexture("media/textures/O4Blood/jet"..k..".png")
+    end
+    if Perks and Perks.Strength then
+        for k=1,4 do
+            flesh[k]=getTexture("media/textures/O4Blood/flesh"..k..".png")
+        end
+    end
+end
+local window,issued,native,seq=0,0,0,0
+-- Use a separate visual random sequence, independent of combat rolls.
+local function rand()
+    seq=(seq*16807)%2147483647
+    return seq/2147483647
+end
+local function accessible(a,b)
+    return b and not a:isSomethingTo(b) and not a:isBlockedTo(b)
+end
+-- Walk tile boundaries once when launching a jet. Shorten it on the
+-- near side of a wall, closed door or unobserved/unloaded square.
+local function clip(cell,sq,i,x,y,z,dx,dy)
+    local ix,iy=floor(x),floor(y)
+    local sx,sy=dx<0 and -1 or 1,dy<0 and -1 or 1
+    local ixStep=1/max(0.000001,abs(dx))
+    local iyStep=1/max(0.000001,abs(dy))
+    local tx=abs(ix+(sx>0 and 1 or 0)-x)*ixStep
+    local ty=abs(iy+(sy>0 and 1 or 0)-y)*iyStep
+    for k=1,5 do
+        if min(tx,ty)>1 then return 1 end
+        local t=min(tx,ty)
+        if tx<ty then ix=ix+sx tx=tx+ixStep
+        else iy=iy+sy ty=ty+iyStep end
+        local other=cell:getGridSquare(ix,iy,z)
+        if not accessible(sq,other) or not other:isCanSee(i) then return max(0,t-0.045) end
+        sq=other
+    end
+    return 0
+end
+-- Each group has a thick, ragged core, detached threads and fine spray.
+-- Head, weapon energy and ground contact change spread and hang time.
+local function emit(s,cell,i,fx,fy,head,heavy,ranged)
+    local cores=head and 8 or (heavy and 5 or 3)
+    local threads=head and 17 or (heavy and 10 or 6)
+    local count=head and 50 or (heavy and 30 or 16)
+    local spread=s.ground and 1.77 or (s.burst and 1.12 or (ranged and 0.41 or 0.88))
+    local reach=head and 1.65 or (heavy and 1.22 or 0.85)
+    if s.ground then reach=reach*0.85 end
+    local angle=(rand()-0.5)*0.46
+    local marks=head and 6 or (heavy and 3 or 1)
+    for k=1,count do
+        local core=k<=cores
+        local fine=k>cores+threads
+        local a=angle+(rand()+rand()-1)*spread*(fine and 1.65 or 1)
+        if k%11==0 then a=a+3.14 end
+        local c,b=cos(a),sin(a)
+        local d=(0.18+0.82*rand())*reach
+        if k==1 then d=0.11+rand()*0.10
+        elseif k%11==0 then d=d*0.4 end
+        local dx,dy=(fx*c-fy*b)*d,(fy*c+fx*b)*d
+        local amount=clip(cell,s.sq,i,s.x,s.y,s.level,dx,dy)
+        dx,dy=dx*amount,dy*amount
+        local life=(s.ground and 0.19 or 0.29)+rand()*0.16+(core and 0.04 or 0)
+        local altitude=(s.ground and 0.07 or (head and 0.515 or 0.33))+(rand()-0.5)*0.055
+        local arc=(s.ground and 0.04 or 0.025)+rand()*(head and 0.20 or 0.14)
+        local r=(fine and 0.41 or 0.29)+rand()*0.23
+        local width=core and (1.7+rand()*2.2) or (fine and (0.4+rand()*0.55) or (0.85+rand()*0.98))
+        local mark=nil
+        if k<=marks and amount>0.08 then
+            if k==1 then mark=16+floor(rand()*5)
+            elseif k<=3 then mark=8+floor(rand()*8)
+            else mark=floor(rand()*8) end
+        end
+        s[k]={dx=dx,dy=dy,px=64*(dx-dy),py=32*(dx+dy),rise=arc*192,
+              h=altitude*192,delay=core and 0 or rand()*0.067,life=life,
+              span=core and (0.29+rand()*0.28) or (fine and 0.021+rand()*0.043 or 0.12+rand()*0.18),
+              jet=jets[1+(k-1)%4],
+              width=width*(head and 1.13 or 0.86),core=core,fine=fine,mark=mark,red=r}
+    end
+end
+local function allowed()
+    return (SandboxVars.BloodLevel or 3)>=4 and getCore():getOptionBloodDecals()>0
+end
+-- AmmoType is an object in 42.23. Marz uses Base shells, SWMG can
+-- swap ammunition dynamically. Use the actual load, not a localised name.
+local function gunType(w)
+    if OZER4Cranium and OZER4Cranium.gun then return OZER4Cranium.gun(w) end
+    if not w.isAimedFirearm or not w:isAimedFirearm() then return nil end
+    local ammo=w:getAmmoType()
+    local key=ammo and ammo:getItemKey()
+    if key=="SWMG.12Gauge_Shell_Slug" then return "slug" end
+    if key=="Base.ShotgunShells" or key=="ShotgunShells"
+       or key=="SWMG.12Gauge_Shell_Buckshot" or w:getProjectileCount()>=3 then
+        return "shot"
+    end
+    return "bullet"
+end
+local function fragmentProfile(p,w,head,dmg,gun,distance)
+    if gun then
+        -- No perk check for guns. Buckshot peaks within 1.5 tiles,
+        -- then the solid part of the spray thins out to 8 tiles.
+        if gun~="bullet" then
+            local near=min(1,max(0,(8-distance)/6.5))
+            local peak=gun=="slug" and 14 or 16
+            local n=3+floor((peak-3)*near+0.5)+(head and 2 or 0)
+            return n,0.93+0.39*near,max(2,floor(n*near)),1.28+0.89*near
+        end
+        local n=(w:getMaxDamage()>=1.50 and 4 or 3)+(head and 2 or 0)
+        if distance>12 then n=n-1 end
+        return n,head and 1.08 or 0.96,2,1.20
+    end
+    -- Melee requires strength AND a heavy hit-capable weapon.
+    if not Perks or not Perks.Strength or not w:isMelee() then return end
+    local strength=p:getPerkLevel(Perks.Strength)
+    if strength<minStrength then return end
+    local power=w:getMaxDamage()
+    if power<1.50 and not (power>=1.10 and w:isTwoHandWeapon() and w:getActualWeight()>=1.80) then return end
+    local n=3+min(3,strength-7)+(head and 2 or 0)
+    if dmg>=1.80 or p:isCriticalHit() then n=n+1 end
+    return n,(strength>=9 and 1.18 or 1)*(head and 1.10 or 1),2,1.80
+end
+local function fragments(s,cell,i,fx,fy,head,p,w,dmg,gun,distance)
+    if not s.burst and (w:getType()=="BareHands" or p:isDoShove()) then return end
+    local shell=s.burst or gun=="shot" or gun=="slug"
+    local room=(shell and shotgunPerSecond or perSecond)-piecesIssued
+    if room<1 then return end
+    local n,energy,large,spread
+    if s.burst then
+        local buck=gun=="shot" or gun=="slug"
+        n,energy,large,spread=buck and 24 or 18,buck and 1.42 or 1.24,8,3.54
+    else
+        n,energy,large,spread=fragmentProfile(p,w,head,dmg,gun,distance)
+    end
+    if not n then return end
+    local live=0
+    for j=1,#sprays do
+        local old=sprays[j]
+        if old.pieces and old.age<old.untilTime then live=live+#old.pieces end
+    end
+    n=min(n,room,(shell and shotgunLimit or liveLimit)-live)
+    if n<1 then return end
+    piecesIssued=piecesIssued+n
+    s.pieces={}
+    s.untilTime=0
+    if s.ground then spread=2.45 end
+    for k=1,n do
+        -- Stratify the cone so that solid fragments separate from each
+        -- other. Clip the complete path, including the final short skid.
+        local azimuth=((k-1+rand())/n-0.5)*spread
+        if s.burst and k%5==0 then azimuth=azimuth+3.14159
+        elseif k==n and n>=6 then azimuth=azimuth+1.57 end
+        local c,b=cos(azimuth),sin(azimuth)
+        local radius=(0.50+rand()*1.08)*energy*(s.ground and 0.81 or 1)
+        local dx,dy=(fx*c-fy*b)*radius,(fy*c+fx*b)*radius
+        local amount=clip(cell,s.sq,i,s.x,s.y,s.level,dx,dy)
+        local height=s.ground and 14 or (head and 100 or 66)
+        local lift=(66+rand()*105)*energy*(s.ground and 0.86 or 1)
+        local gravity=1760+rand()*240
+        local flight=(lift+sqrt(lift*lift+2*gravity*height))/gravity
+        local skid=0.105+rand()*0.055
+        local delay=rand()*0.024
+        local size=(k<=large and 6.2+rand()*2.2 or 3.6+rand()*2.45)*energy
+        local part={
+            px=64*(dx-dy)*amount, py=32*(dx+dy)*amount,
+            tex=flesh[1+floor(4*rand())], a=rand()*6.283,
+            spin=(k%2==0 and 1 or -1)*(8+rand()*16),
+            w=size,h=size*(0.62+rand()*0.23),bone=s.burst and k%4==0,
+            height=height,lift=lift,gravity=gravity,
+            delay=delay,flight=flight,skid=skid,hop=2+rand()*4,
+        }
+        s.pieces[k]=part
+        s.untilTime=max(s.untilTime,delay+flight+skid)
+    end
+end
+-- Replace this target's ordinary spray on confirmation. The same budgets
+-- apply to all players combined, including a shell that hits several zombies.
+local function burst(p,z,kind)
+    if not allowed() then return end
+    local viewer=getPlayer()
+    local sq=z:getCurrentSquare()
+    local cell=getCell()
+    if not viewer or not sq or not cell then return end
+    local i=viewer:getPlayerNum()
+    if i<0 or i>3 or not sq:isCanSee(i) or floor(viewer:getZ())~=sq:getZ() then return end
+    local now=getTimestampMs()
+    if now-window>=1000 or now<window then window=now issued=0 native=0 piecesIssued=0 end
+    local x,y=z:getX(),z:getY()
+    local dx,dy=viewer:getForwardDirectionX(),viewer:getForwardDirectionY()
+    if p and instanceof(p,"IsoPlayer") then dx,dy=x-p:getX(),y-p:getY() end
+    local len=sqrt(dx*dx+dy*dy)
+    if len<0.03 then dx,dy=1,0 else dx,dy=dx/len,dy/len end
+    local ground=z:isOnFloor() or z:isCrawling()
+    local old
+    for j=#sprays,1,-1 do
+        if sprays[j].target==z and now-sprays[j].stamp<600 then
+            old=sprays[j]
+            if old.burst then return end
+            if old.pieces and old.stamp>=window then piecesIssued=max(0,piecesIssued-#old.pieces) end
+            ground=old.ground
+            x,y=old.x,old.y
+            table.remove(sprays,j)
+            break
+        end
+    end
+    if not old then
+        if issued>=6 then return end
+        issued=issued+1
+    end
+    if #sprays>=3 then table.remove(sprays,1) end
+    seq=(now%1000003)*827+issued*47+37
+    local s={x=x,y=y,z=z:getZ(),level=sq:getZ(),sq=sq,age=0,ground=ground,
+             source=p,target=z,stamp=now,burst=true}
+    emit(s,cell,i,dx,dy,true,true,true)
+    fragments(s,cell,i,dx,dy,true,p,nil,0,kind,len)
+    sprays[#sprays+1]=s
+end
+if OZER4Cranium then OZER4Cranium.burst=burst end
+local function impact(p,z,w,dmg)
+    if not w or type(dmg)~="number" or dmg<=0 or not p or not z or
+       not instanceof(p,"IsoPlayer") or not instanceof(z,"IsoZombie") or
+       p:isDead() or z:isDead() or p:getVehicle() or not allowed() then return end
+    local close=p:isLocalPlayer()
+    local viewer=close and p or getPlayer()
+    if not viewer then return end
+    local i=viewer:getPlayerNum()
+    local sq=z:getCurrentSquare()
+    if i<0 or i>3 or not sq or not sq:isCanSee(i) or floor(viewer:getZ())~=sq:getZ() then return end
+    local ranged=w:isRanged()
+    local gun=ranged and gunType(w)
+    local down=p:isAimAtFloor() and not ranged
+    local ground=down or z:isOnFloor() or z:isCrawling()
+    if not down and (p:isDoShove() or p:isPerformingShoveAnimation() or w:getType()=="BareHands") then return end
+    local head=(down and z:getHitHeadWhileOnFloor()>0) or (not down and z:getLastHitPart()=="Head")
+    if gun and OZER4Cranium and OZER4Cranium.head then head=OZER4Cranium.head(z) end
+    local heavy=p:isCriticalHit() or ranged or dmg>=0.65
+    local now=getTimestampMs()
+    if now-window>=1000 or now<window then window=now issued=0 native=0 piecesIssued=0 end
+    if issued>=6 or (#sprays>=3 and not head) or (not close and #sprays>=2) then return end
+    local x,y=z:getX(),z:getY()
+    local dx,dy=x-p:getX(),y-p:getY()
+    local len=sqrt(dx*dx+dy*dy)
+    if len<0.03 then dx,dy=p:getForwardDirectionX(),p:getForwardDirectionY()
+    else dx,dy=dx/len,dy/len end
+    -- Avoid generating two sprays if a network hit is replayed this frame.
+    for j=1,#sprays do
+        local s=sprays[j]
+        if s.target==z and s.source==p and now-s.stamp<65 then return end
+    end
+    -- Pellets can deliver separate events for a single impact. Keep a
+    -- short bounded record even when another spray evicts the original.
+    if gun=="shot" or gun=="slug" then
+        for j=#lastShells,1,-1 do
+            local entry=lastShells[j]
+            local age=now-entry.stamp
+            if age<0 or age>=145 then table.remove(lastShells,j)
+            elseif entry.source==p and entry.target==z then return end
+        end
+        if #lastShells>=6 then table.remove(lastShells,1) end
+        lastShells[#lastShells+1]={source=p,target=z,stamp=now}
+    end
+    if #sprays>=3 then
+        local remove=1
+        if gun=="shot" or gun=="slug" then
+            -- When several targets register on one shell, preserve the
+            -- main impact instead of displacing it with incidental hits.
+            local least=100
+            for j=1,#sprays do
+                local old=sprays[j]
+                local score=old.pieces and #old.pieces*max(0,old.untilTime-old.age) or 0
+                if score<least then remove=j least=score end
+            end
+        end
+        table.remove(sprays,remove)
+    end
+    issued=issued+1
+    seq=(now%1000003)*827+issued*47+1
+    local s={x=x,y=y,level=sq:getZ(),z=z:getZ(),sq=sq,age=0,ground=ground,source=p,target=z,stamp=now}
+    local cell=getCell()
+    if not cell then return end
+    emit(s,cell,i,dx,dy,head,heavy,ranged)
+    if not ranged or gun then fragments(s,cell,i,dx,dy,head,p,w,dmg,gun,len) end
+    sprays[#sprays+1]=s
+    -- Preserve the short vanilla fragments, with a separate cap for
+    -- automatic weapons. A ground stomp should not emit them at standing height.
+    if close and native<((not ranged and SandboxVars and SandboxVars.ZombieDismemberment and SandboxVars.ZombieDismemberment.Enabled) and 1 or 3) and not ground and (head or heavy) then
+        native=native+1
+        z:addBloodFromVehicleImpact(head and 9 or (p:isCriticalHit() and 7 or 3))
+    end
+end
+local function land(s,a)
+    local x,y=s.x+a.dx,s.y+a.dy
+    local cell=getCell()
+    local sq=cell and cell:getGridSquare(floor(x),floor(y),s.level)
+    if sq and sq:isSolidFloor() then
+        local chunk=sq:getChunk()
+        if chunk then chunk:addBloodSplat(x,y,s.level,a.mark) end
+    end
+    a.mark=nil
+end
+local function tick()
+    if #sprays==0 then return end
+    if #lastShells>0 then
+        local now=getTimestampMs()
+        for k=#lastShells,1,-1 do
+            if now-lastShells[k].stamp>=145 then table.remove(lastShells,k) end
+        end
+    end
+    local dt=min(0.10,max(0,getGameTime():getRealworldSecondsSinceLastUpdate()))
+    for j=#sprays,1,-1 do
+        local s=sprays[j]
+        s.age=s.age+dt
+        local keep=false
+        if allowed() and s.age<0.76 then
+            if s.untilTime and s.age<s.untilTime then keep=true end
+            for k=1,#s do
+                local a=s[k]
+                if s.age<a.life+a.delay then keep=true
+                elseif a.mark then land(s,a) end
+            end
+        end
+        if not keep then table.remove(sprays,j) end
+    end
+end
+-- Project one world-space anchor per hit. Offsets in the B42.23 world
+-- framebuffer use 64/32 px per tile and 192 px per storey, before UI.
+local function at(x,y,a,t)
+    local u=t*(1.55-0.55*t)
+    return x+a.px*u, y+a.py*u-(1-t)*(a.h+4*a.rise*t)
+end
+local function stroke(r,x,y,X,Y,w,v,red,alpha)
+    local dx,dy=X-x,Y-y
+    local len=sqrt(dx*dx+dy*dy)
+    if len<0.12 then return end
+    local nx,ny=-dy/len,dx/len
+    r:renderPoly(x+nx*w,y+ny*w,X+nx*v,Y+ny*v,X-nx*v,Y-ny*v,x-nx*w,y-ny*w,
+                 red,0.038*red,0.058*red,alpha)
+end
+local function jet(r,tex,x,y,X,Y,w,shade,alpha)
+    local dx,dy=X-x,Y-y
+    local len=sqrt(dx*dx+dy*dy)
+    if len<0.25 then return end
+    local scale=min(w*3.4,1.3+len*0.50)/len
+    local nx,ny=-dy*scale,dx*scale
+    r:renderPoly(tex,x-nx,y-ny,X-nx,Y-ny,X+nx,Y+ny,x+nx,y+ny,
+                 shade,shade,shade,alpha)
+end
+-- Project an independent ballistic arc, then a short bounce and slide.
+-- The rotating cutout and shadow only exist in the current render pass.
+local function drawPieces(r,s,originX,originY,light)
+    for k=1,#s.pieces do
+        local a=s.pieces[k]
+        local t=s.age-a.delay
+        if t>=0 and t<a.flight+a.skid then
+            local u=min(t/a.flight,1)
+            local v=max(0,(t-a.flight)/a.skid)
+            local travel=0.90*u*(1.12-0.12*u)+0.10*v*(2-v)
+            local z
+            if v>0 then z=4*a.hop*v*(1-v)
+            else z=max(0,a.height+t*(a.lift-0.5*a.gravity*t)) end
+            local x=originX+a.px*travel
+            local floorY=originY+a.py*travel
+            local y=floorY-z
+            local angle=a.a+a.spin*(min(t,a.flight)+0.36*v*(2-v)*a.skid)
+            local alpha=min(1,(1-v)*1.8)
+            local c,b=cos(angle),sin(angle)
+            local width=a.w
+            local height=a.h*(0.78+0.22*abs(c))*(1-0.30*v)
+            local ax,ay,bx,by=width*c,width*b,-height*b,height*c
+            if z<20 and a.w>=6 then
+                local w=a.w*0.68
+                r:renderPoly(x-w,floorY,x,floorY-1.6,x+w,floorY,x,floorY+1.6,
+                             0.08,0.012,0.016,alpha*0.43*(1-z/20))
+            end
+            if a.tex then
+                local shade=light*(0.91+0.09*b)
+                r:renderPoly(a.tex,x-ax-bx,y-ay-by,x+ax-bx,y+ay-by,
+                             x+ax+bx,y+ay+by,x-ax+bx,y-ay+by,
+                             shade,shade,shade,alpha)
+            else
+                r:renderPoly(x-ax,y-ay,x-bx,y-by,x+ax,y+ay,x+bx,y+by,
+                             0.44*light,0.035*light,0.037*light,alpha)
+            end
+            if a.bone then
+                -- A chipped, rotating ivory edge seated inside the fragment.
+                local u,v=ax*0.52,ay*0.52
+                local h,k=bx*0.31,by*0.31
+                r:renderPoly(x-u,y-v,x+u-h,y+v-k,x+u+h,y+v+k,
+                    x-u*0.5+h,y-v*0.5+k,0.82*light,0.65*light,0.49*light,alpha)
+            end
+        end
+    end
+end
+local function draw()
+    if #sprays==0 then return end
+    local p=getPlayer()
+    if not p then return end
+    local i=p:getPlayerNum()
+    if i<0 or i>3 then return end
+    local r=getRenderer()
+    local zoom=getCore():getZoom(i)
+    local left,top=getPlayerScreenLeft(i),getPlayerScreenTop(i)
+    for j=1,#sprays do
+        local s=sprays[j]
+        if floor(p:getZ())==s.level and s.sq:isCanSee(i) then
+            local light=min(1,max(0.28,s.sq:getLightLevel(i)*0.85+0.22))
+            local x=(isoToScreenX(i,s.x,s.y,s.z)-left)*zoom
+            local y=(isoToScreenY(i,s.x,s.y,s.z)-top)*zoom
+            for k=1,#s do
+                local a=s[k]
+                local t=(s.age-a.delay)/a.life
+                if t>=0 and t<1 then
+                    local trail=a.span*(1-0.84*t)
+                    local X,Y=at(x,y,a,t)
+                    local u,v=at(x,y,a,max(0,t-trail))
+                    local w=a.width*(1-0.30*t)
+                    local red=a.red*light
+                    local alpha=min(1,(1-t)*9)
+                    if a.jet and not a.fine then
+                        -- The broad front lobe separates from a finer curved
+                        -- thread at the source, then thins as the drop falls.
+                        if a.core and t<0.64 then
+                            local bx,by=at(x,y,a,max(0,t-trail*1.25))
+                            local mx,my=at(x,y,a,max(0,t-trail*0.54))
+                            stroke(r,bx,by,mx,my,0.07*w,0.28*w,red*0.92,0.69*alpha)
+                        end
+                        jet(r,a.jet,u,v,X,Y,w,light*(0.62+a.red*0.55),alpha)
+                    elseif a.core then
+                        local mx,my=at(x,y,a,max(0,t-trail*0.43))
+                        local hx,hy=at(x,y,a,max(0,t-trail*0.14))
+                        stroke(r,u,v,mx,my,0.16*w,0.56*w,red*0.76,0.81*alpha)
+                        stroke(r,mx,my,hx,hy,0.56*w,w,red,0.97*alpha)
+                        stroke(r,hx,hy,X,Y,w,0.23*w,red*0.83,0.98*alpha)
+                    elseif a.fine then
+                        stroke(r,u,v,X,Y,0.21*w,w,red,0.85*alpha)
+                    else
+                        local mx,my=at(x,y,a,max(0,t-trail*0.26))
+                        stroke(r,u,v,mx,my,0.12*w,w,red*0.82,0.86*alpha)
+                        stroke(r,mx,my,X,Y,w,w*0.18,red,0.97*alpha)
+                    end
+                end
+            end
+            if s.pieces and s.age<s.untilTime then drawPieces(r,s,x,y,light) end
+        end
+    end
+end
+local function clear()
+    sprays={} lastShells={} window=0 issued=0 native=0 piecesIssued=0
+end
+local function death(p)
+    for k=#sprays,1,-1 do
+        if sprays[k].source==p then table.remove(sprays,k) end
+    end
+    for k=#lastShells,1,-1 do
+        if lastShells[k].source==p then table.remove(lastShells,k) end
+    end
+end
+Events.OnGameStart.Add(loadJets)
+Events.OnWeaponHitCharacter.Add(impact)
+Events.OnTick.Add(tick)
+Events.OnPostRender.Add(draw)
+Events.OnPlayerDeath.Add(death)
+if Events.OnDisconnect then Events.OnDisconnect.Add(clear) end

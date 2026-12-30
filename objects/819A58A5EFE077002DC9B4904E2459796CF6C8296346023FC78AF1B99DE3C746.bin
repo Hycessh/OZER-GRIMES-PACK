@@ -1,0 +1,219 @@
+-- Build 42.23. The server owns the result. The ordinary Hit -> die -> Kill
+-- path still supplies attribution, XP, the fall and the corpse inventory.
+require "NPCs/BodyLocations"
+local M={}
+OZER4Cranium=M
+local key="Base.O4_Cranium"
+local slot=ItemBodyLocation.get(ResourceLocation.of("ozer4:cranium"))
+local group=BodyLocations.getGroup("Human")
+if not slot or not group then
+    print("[OZER4] Cranial effects unavailable: missing body location")
+    return
+end
+group:getOrCreateLocation(slot)
+local B=ItemBodyLocation
+for _,pos in pairs({B.HAT,B.FULL_HAT,B.EYES,B.LEFT_EYE,B.RIGHT_EYE,
+        B.MASK,B.MASK_EYES,B.MASK_FULL,B.EARS,B.EAR_TOP,B.NOSE,
+        B.MAKE_UP_EYES,B.MAKE_UP_EYES_SHADOW,B.MAKE_UP_LIPS,B.MAKE_UP_FULL_FACE}) do
+    if group:indexOf(pos)>=0 then group:setHideModel(slot,pos) end
+end
+
+local channel="O4Cranium"
+local near2=1.5*1.5
+local maxRecords=128
+local hits,cues,swings={},{},{}
+local function chance(w)
+    -- Marz gives the MP5 family the rifle animation. Carbines conversely
+    -- include .357 and .45 models, so caliber alone isn't a good classifier.
+    local name=w:getType()
+    if name=="Rifle_CapGun" or name=="Revolver_CapGun" then return 0 end
+    if string.find(string.lower(name),"_smg",1,true) then return 10 end
+    return (w:getSwingAnim()=="Rifle" or w:isTwoHandWeapon()) and 35 or 10
+end
+local function close(p,z)
+    local x,y=z:getX()-p:getX(),z:getY()-p:getY()
+    return x*x+y*y<=near2 and math.abs(p:getZ()-z:getZ())<0.7
+end
+function M.head(z)
+    -- lastHitPart is a separate roll for cosmetics, even for aimed shots.
+    local r=z:getHitReaction()
+    return r=="ShotHeadFwd" or r=="ShotHeadFwd02" or r=="ShotHeadBwd"
+end
+function M.gun(w)
+    if not w:isRanged() or not w:isAimedFirearm() then return nil end
+    local a=w:getAmmoType()
+    local k=a and a:getItemKey()
+    if k=="SWMG.12Gauge_Shell_Slug" then return "slug" end
+    if k=="Base.ShotgunShells" or k=="ShotgunShells" or
+       k=="SWMG.12Gauge_Shell_Buckshot" or w:getProjectileCount()>=3 then return "shot" end
+    return "bullet"
+end
+local function append(t,v)
+    if #t>=maxRecords then table.remove(t,1) end
+    t[#t+1]=v
+end
+local function within(now,stamp,ms)
+    return stamp and now>=stamp and now-stamp<=ms
+end
+local function find(z,now)
+    local id=z:getOnlineID()
+    for i=#hits,1,-1 do
+        local v=hits[i]
+        if not within(now,v.time,2000) then
+            table.remove(hits,i)
+        elseif v.z==z then
+            if v.id==id and v.uid==z:getUID() then return v end
+            table.remove(hits,i)
+        end
+    end
+end
+
+-- The shooter resolves the targeted body part. Remote Hit.process can roll
+-- the reaction again. This short-lived hint cannot create a hit or a kill.
+-- Match it once against the same player's real attack on the server.
+if not isServer() then
+    Events.OnWeaponSwingHitPoint.Add(function(p,w)
+        if p and instanceof(p,"IsoPlayer") and p:isLocalPlayer() and w and w:isRanged() then
+            swings[p]={n=((swings[p] and swings[p].n or 0)%1000000)+1,time=getTimestampMs()}
+        end
+    end)
+else
+    Events.OnClientCommand.Add(function(mod,cmd,p,a)
+        if mod~=channel or cmd~="aim" or not p or type(a)~="table"
+           or type(a.id)~="number" or a.id%1~=0 or a.id<0 or a.id>32767
+           or type(a.head)~="boolean" or type(a.weapon)~="string" or #a.weapon>128 then return end
+        local n=a.n
+        if type(n)~="number" or n%1~=0 or n<1 or n>1000000 then n=nil end
+        append(cues,{p=p,id=a.id,weapon=a.weapon,head=a.head,time=getTimestampMs(),n=n})
+    end)
+end
+local function resolve(p,z,w,now,head)
+    local id=z:getOnlineID()
+    local s=swings[p]
+    local n=s and within(now,s.time,500) and s.n or nil
+    if isClient() and p:isLocalPlayer() and id>=0 then
+        sendClientCommand(p,channel,"aim",{id=id,weapon=w:getFullType(),head=head,n=n})
+    elseif isServer() then
+        local i=1
+        while i<=#cues do
+            local c=cues[i]
+            if not within(now,c.time,900) then table.remove(cues,i)
+            elseif c.id==id and c.p==p and c.weapon==w:getFullType() then
+                table.remove(cues,i)
+                return c.head,c.n
+            else i=i+1 end
+        end
+    end
+    return head,n
+end
+local function target(z)
+    return not z:isReanimatedPlayer() and not z:isFakeDead() and not z:wasFakeDead()
+end
+local function struck(p,z,w,dmg)
+    if not z or not instanceof(z,"IsoZombie") then return end
+    local now=getTimestampMs()
+    local v=find(z,now)
+    if v then v.finish=false end
+    if not p or not instanceof(p,"IsoPlayer") or not w or type(dmg)~="number" or dmg<=0
+       or p:isDead() or z:isDead() or p:isDoShove() or p:isPerformingShoveAnimation()
+       or not target(z) or z:isInvulnerable() then return end
+    local kind=M.gun(w)
+    if not kind then return end
+    if not v then
+        v={z=z,id=z:getOnlineID(),uid=z:getUID()}
+        append(hits,v)
+    end
+    v.time=now
+    local head,n=resolve(p,z,w,now,M.head(z))
+    -- Client refs also let a server confirmation find a falling zombie
+    -- without ever polling the world's zombie list.
+    if isClient() then v.p=p v.kind=kind return end
+    if not head then return end
+    -- One independent roll per real head impact, never a hit counter.
+    if v.shooter==p and ((n and n==v.serial and within(now,v.roll,500))
+       or ((not n or not v.serial) and within(now,v.roll,50))) then return end
+    v.shooter=p v.serial=n v.roll=now
+    if kind=="bullet" then
+        local percent=chance(w)
+        v.finish=percent>0 and ZombRand(100)<percent
+    else
+        -- No pellet count can turn a long-range shell into a finisher.
+        v.finish=close(p,z)
+    end
+    if not v.finish then return end
+    v.p=p v.kind=kind
+    -- Leave positive health for the native damage calculation in this
+    -- very same hit. No Kill(), extra attack or client-side health writes.
+    if z:getHealth()>0.0001 then z:setHealth(0.0001) end
+end
+
+local function stain(z)
+    local h=z:getHumanVisual()
+    if h then h:setBlood(BloodBodyPartType.Neck,1.0) end
+end
+local function show(z,p,kind,v)
+    if v and v.shown then return end
+    if v then v.shown=true end
+    stain(z)
+    z:resetModelNextFrame()
+    if M.burst then M.burst(p,z,kind) end
+end
+if isClient() then
+    Events.OnServerCommand.Add(function(mod,cmd,a)
+        if mod~=channel or cmd~="break" or not a then return end
+        local now=getTimestampMs()
+        for i=#hits,1,-1 do
+            local v=hits[i]
+            if v.id==a.id and within(now,v.time,1800) and not v.shown then
+                local z=v.z
+                if z:getOnlineID()~=v.id or z:getUID()~=v.uid or not z:getCurrentSquare()
+                   or z:isOnDeathDone() or not target(z) or math.abs(z:getX()-a.x)>3
+                   or math.abs(z:getY()-a.y)>3 or math.abs(z:getZ()-a.z)>0.8 then return end
+                -- The death packet carries the permanent worn mask. Until
+                -- then the dying zombie uses a different, visual-only list.
+                if not z:isUsingWornItems() then
+                    local part=instanceItem(key)
+                    if part and part:getVisual() then z:getItemVisuals():add(part:getVisual()) end
+                end
+                show(z,v.p,a.kind,v)
+                return
+            end
+        end
+    end)
+end
+local function dead(z)
+    if not z or not target(z) then return end
+    local now=getTimestampMs()
+    local v=find(z,now)
+    local worn=z:getWornItems()
+    if not worn then return end
+    if isClient() then
+        if worn:getItem(slot) then
+            show(z,v and v.p or z:getAttackedBy(),v and v.kind or "bullet",v)
+        end
+        return
+    end
+    if not v or not v.finish or not within(now,v.time,250) or z:getAttackedBy()~=v.p then return end
+    v.finish=false
+    if worn:getItem(slot) then return end
+    -- A hood or helmet integrated in the whole suit cannot be hidden
+    -- separately. Keep the suit, its inventory and the visible shell.
+    if worn:getItem(B.FULL_SUIT_HEAD) or worn:getItem(B.FULL_SUIT_HEAD_SCBA) then return end
+    local inv=z:getInventory()
+    local part=inv and inv:AddItem(key)
+    if not part then return end
+    worn:setItem(slot,part)
+    stain(z)
+    if isServer() then
+        if M.afterBreak then M.afterBreak(z,v.p,v.kind) end
+        if v.id>=0 then
+            sendServerCommand(channel,"break",{id=v.id,x=z:getX(),y=z:getY(),z=z:getZ(),kind=v.kind})
+        end
+    else show(z,v.p,v.kind,v) end
+end
+Events.OnWeaponHitCharacter.Add(struck)
+Events.OnZombieDead.Add(dead)
+local function clear() hits={} cues={} swings={} end
+if Events.OnPlayerDeath then Events.OnPlayerDeath.Add(function(p) swings[p]=nil end) end
+if Events.OnDisconnect then Events.OnDisconnect.Add(clear) end
+if Events.OnGameStart then Events.OnGameStart.Add(clear) end

@@ -1,0 +1,70 @@
+-- Narrow compatibility fixes for Equipment UI on Build 42.23.
+local mods = getActivatedMods()
+if not (mods:contains("EQUIPMENT_UI") or mods:contains("\\EQUIPMENT_UI")) then return end
+local ui = require("EquipmentUI/EquipmentUI")
+local ver = ui and ui.version
+if not ver or ver.major ~= 2 or ver.minor ~= 3 or ver.revision ~= 1 then return end
+if ui.ozer4Panel then return end
+ui.ozer4Panel = true
+
+-- Older SidePanelManagers retain their key callbacks after a UI rebuild.
+-- Do not update the retired inventory or write to a previous character.
+local panelType = require("EquipmentUI/UI/EquipmentPanel")
+local togglePanel = panelType and panelType.toggleSidePanel
+if togglePanel then
+    function panelType:toggleSidePanel()
+        if self.char ~= getSpecificPlayer(self.playerNum) then return false end
+        local current = GetPlayerEquipmentUi and GetPlayerEquipmentUi(self.playerNum)
+        if current and current ~= self then return false end
+        if getPlayerInventory and getPlayerInventory(self.playerNum) ~= self.inventoryPage then return false end
+        return togglePanel(self)
+    end
+end
+
+local over = ISInventoryPage and ISInventoryPage.isMouseOverEquipmentUi
+if over then
+    -- A closed panel still has its original bounds. Only its toggle remains live.
+    function ISInventoryPage:isMouseOverEquipmentUi()
+        local panel = self.equipmentUiPanel
+        if not panel or panel.playerNum ~= 0 or not self:isVisible() then return false end
+        local toggle = panel.toggleElement
+        if panel:isVisible() and not panel.isClosed and toggle then return over(self) end
+        if not toggle or not toggle:isVisible() then return false end
+        local x = getMouseX() - toggle:getAbsoluteX()
+        local y = getMouseY() - toggle:getAbsoluteY()
+        return x >= 0 and x < toggle:getWidth() and y >= 0 and y < toggle:getHeight()
+    end
+end
+
+-- Translate the literal in this slot's menu without replacing any global menu function.
+local slot = require("EquipmentUI/UI/Slots/EquipmentSlot")
+local open = slot and slot.openItemContextMenu
+if open then
+    function slot.openItemContextMenu(context, x, y, item, pane, playerNum)
+        local result = open(context, x, y, item, pane, playerNum)
+        local menu = getPlayerContextMenu and getPlayerContextMenu(playerNum)
+        if menu and menu.options then
+            for _, option in ipairs(menu.options) do
+                if option.name == "Unequip All" and option.onSelect == slot.unequipAll then
+                    local label = getTextOrNull("UI_equipment_unequip_all")
+                    if label then
+                        option.name = label
+                        if menu.calcWidth and menu.setWidth then menu:setWidth(menu:calcWidth()) end
+                    end
+                    break
+                end
+            end
+        end
+        return result
+    end
+end
+
+local api = PZAPI and PZAPI.ModOptions
+local options = api and api.getOptions and api:getOptions("EQUIPMENT_UI")
+if options and options.getOption then
+    local tips = {HIDE_EQUIPPED_ITEMS="Hide", EQUIPMENT_UI_SCALE_INDEX="Scale", TOGGLE_UI_CONTROLLER_BIND_INDEX="Pad"}
+    for id, suffix in pairs(tips) do
+        local opt = options:getOption(id)
+        if opt and opt.tooltip == "tooltip" then opt.tooltip = getTextOrNull("UI_OZER4Gear_" .. suffix) end
+    end
+end

@@ -1,0 +1,7 @@
+name=OZER GRIMES PACK | Fieldcraft
+id=OZER4Fieldcraft
+versionMin=42.23.0
+modversion=1.4.0
+author=OZER4
+description=B42.23 co-op. Firearm impacts, close quarters, low fences, daylight and road edges.
+loadModAfter=\FloorAttackHighlightFix,\Super_Gore_by_mrdocs

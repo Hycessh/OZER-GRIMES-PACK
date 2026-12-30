@@ -1,0 +1,19 @@
+{
+  "UI_OZER4Cabin_Parked": "when stopped",
+  "UI_OZER4Cabin_Stop": "Stop the vehicle first",
+  "UI_OZER4Cabin_Driver": "Only the driver can use the release",
+  "UI_OZER4Cabin_Locked": "The lock is jammed",
+  "UI_OZER4Cabin_Changed": "Vehicle state changed. Reopen the menu",
+  "UI_OZER4Cabin_Busy": "Finish the current action first",
+  "UI_OZER4Cabin_Clear": "Your exit is clear",
+  "UI_OZER4Cabin_Move": "Move to a seat with a clear exit",
+  "UI_OZER4Cabin_LeaveWheel": "Leave the wheel and move to a clear exit",
+  "UI_OZER4Cabin_NoSeat": "No free seat with a clear exit",
+  "UI_OZER4Cabin_SlowExit": "Step out at low speed (up to 10 km/h)",
+  "UI_OZER4Cabin_Unsafe": "Exit cancelled. Check speed and door",
+  "UI_OZER4Belt_Fasten": "Fasten seat belt",
+  "UI_OZER4Belt_Release": "Unfasten seat belt",
+  "UI_OZER4Belt_On": "Seat belt fastened",
+  "UI_OZER4Belt_Off": "Seat belt unfastened",
+  "UI_OZER4Belt_Unsupported": "No seat belt available here"
+}

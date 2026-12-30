@@ -1,0 +1,58 @@
+-- Let Me Drive 0.5.0, B42.23 co-op host only. Its adaptive frame
+-- scheduler also runs on a 10 Hz server. A single short recovery tick
+-- can leave otherwise healthy ticks with zero budget for several seconds.
+-- Reuse the stock queue and drain, including its generator, arrival, stale
+-- object, error and per-tick guards. No reordering, dropping or new tasks.
+if not isServer() or OZER4HostQueueLoaded then return end
+OZER4HostQueueLoaded=true
+local function install()
+    local mod=LetMeDrive
+    if not mod or not getModInfoByID or not getFilenameOfClosure then return false end
+    local info=getModInfoByID("LetMeDrive")
+    if not info or not info.getModVersion or info:getModVersion()~="0.5.0" then return false end
+    local scheduler=mod.Scheduler
+    local host=mod.Gate and mod.Gate.state
+    local config=mod.Config
+    if not scheduler or not host or not host.installed or not config or
+        not host.sched or not host.queue or type(host.queue.depth)~="number" then return false end
+    local original=scheduler.budget
+    if type(original)~="function" then return false end
+    local file=getFilenameOfClosure(original)
+    local source="letmedrive_2_scheduler.lua"
+    if type(file)~="string" or string.sub(string.lower(file),-#source)~=source then return false end
+    local healthy,starved,raised,peak,nextReport=0,0,0,0,0
+    local function budget(state,cfg,paused,inGame,elapsed,arrivals)
+        local ms=original(state,cfg,paused,inGame,elapsed,arrivals)
+        if state~=host.sched or cfg~=config then return ms end
+        local n=host.queue and host.queue.depth or 0
+        if not inGame or paused or not host.deferring or not cfg.enabled or not cfg.smoothing
+            or not elapsed or elapsed<85 or elapsed>108 or arrivals>=cfg.arrivalGate
+            or n<1 or cfg.maxBudgetMs<=0 then
+            healthy,starved=0,0
+            return ms
+        end
+        if healthy<4 then healthy=healthy+1 end
+        if ms<1 then starved=starved+1 else starved=0 end
+        -- Only a measured 10 Hz cadence with a persistent backlog qualifies.
+        -- Never give more than 4 ms or the user's own cap, whichever is less.
+        if healthy<4 or (starved<3 and (n<512 or ms>=2)) then return ms end
+        local floor=math.min(cfg.maxBudgetMs, n>=2048 and 4 or (n>=512 and 2 or 1))
+        if floor<=ms then return ms end
+        raised=raised+1
+        if n>peak then peak=n end
+        local t=host.lastTick or 0
+        if raised>=10 and t>=nextReport then
+            print("[OZER4Queue] assistedTicks="..raised.." peakPending="..peak)
+            raised,peak,nextReport=0,0,t+60000
+        end
+        return floor
+    end
+    scheduler.budget=budget
+    return true
+end
+local tried=false
+Events.OnServerStarted.Add(function()
+    if tried then return end
+    tried=true
+    print("[OZER4Drive] serverQueue="..tostring(install()))
+end)

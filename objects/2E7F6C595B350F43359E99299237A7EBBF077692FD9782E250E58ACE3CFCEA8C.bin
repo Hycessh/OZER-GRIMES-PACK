@@ -1,0 +1,99 @@
+-- 42.23 co-op host only. Avoid materializing empty square/object modData
+-- tables as new parts of the map enter the server's loaded area.
+if not isServer() then return end
+if OZER4StreamingLoaded then return end
+OZER4StreamingLoaded = true
+
+local skippedCoords, skippedObjects = 0, 0
+local function vehicleLocations()
+    -- This is the same module the three PZK location checks use. Do not
+    -- install a second spawner or modify its per-save flags.
+    local ok, zones = pcall(require, "KitsuneLib/Zones/ZoneOverrides")
+    if not ok or type(zones) ~= "table" or type(zones.SpawnVehicle) ~= "function" then return false end
+    if zones.SpawnVehicle == zones.OZER4LocationFilter then return true end
+    local original = zones.SpawnVehicle
+    local function onLocation(square, direction, skin, x, y, z, script, modID)
+        if modID == "pzkCadillacGageRanger" and square and x and y and z then
+            if square:getX() ~= x or square:getY() ~= y or square:getZ() ~= z then
+                skippedCoords = skippedCoords + 1
+                return
+            end
+        end
+        return original(square, direction, skin, x, y, z, script, modID)
+    end
+    zones.OZER4LocationFilter = onLocation
+    zones.SpawnVehicle = onLocation
+    return true
+end
+
+local function cartObjects()
+    local cart = OxyAcetyleneCart
+    if not cart or cart.VERSION ~= "0.2.18" or type(cart.CART_SPRITES) ~= "table"
+            or type(cart.isCart) ~= "function" then return false end
+    if cart.isCart == cart.OZER4EmptyFilter then return true end
+    local original = cart.isCart
+    local function isCart(obj)
+        -- getModData() allocates a Lua table on ordinary floors and trees.
+        -- hasModData() only reads. Retain the original repair path for old
+        -- carts with missing sprites and any actual saved object data.
+        if obj and obj.hasModData and not obj:hasModData() then
+            local sprite = obj:getSprite()
+            local name = sprite and sprite:getName()
+            if not name or cart.CART_SPRITES[name] == nil then
+                skippedObjects = skippedObjects + 1
+                return false
+            end
+        end
+        return original(obj)
+    end
+    cart.OZER4EmptyFilter = isCart
+    cart.isCart = isCart
+    return true
+end
+
+-- A tick interval includes all server work, including autosaves. These are
+-- correlation markers for the next drive, not a claim about the cause.
+local last, lastReport, lastFight, hits = nil, 0, nil, 0
+local function onHit(player, target)
+    if not player or not target or not instanceof(player,"IsoPlayer") or not instanceof(target,"IsoZombie") then return end
+    lastFight = getTimestampMs()
+    hits = hits + 1
+end
+local function checkTick()
+    local now = getTimestampMs()
+    local delta = last and (now - last) or 0
+    last = now
+    if delta >= 350 and delta < 15000 and now - lastReport >= 3000 then
+        local players = getOnlinePlayers()
+        if players then
+            for i = 0, players:size() - 1 do
+                local player = players:get(i)
+                local vehicle = player and player:getVehicle()
+                if vehicle and vehicle:getDriver() == player then
+                    lastReport = now
+                    print("[OZER4Drive] tickGapMs=" .. tostring(delta) .. " skippedLocationChecks="
+                        .. tostring(skippedCoords) .. " emptyObjects=" .. tostring(skippedObjects))
+                    break
+                end
+            end
+        end
+        if lastFight and now >= lastFight and now-lastFight < 10000 and now ~= lastReport then
+            lastReport = now
+            print("[OZER4Fight] tickGapMs="..tostring(delta).." hitsSinceTick="..tostring(hits)
+                .." sinceHitMs="..tostring(now-lastFight))
+        end
+    end
+    skippedCoords, skippedObjects, hits = 0, 0, 0
+end
+
+local installed = false
+local function install()
+    if installed then return end
+    installed = true
+    local loc = vehicleLocations()
+    local carts = cartObjects()
+    print("[OZER4Drive] locationFilter=" .. tostring(loc) .. " emptyCartFilter=" .. tostring(carts))
+    Events.OnTick.Add(checkTick)
+    if Events.OnWeaponHitCharacter then Events.OnWeaponHitCharacter.Add(onHit) end
+end
+Events.OnServerStarted.Add(install)

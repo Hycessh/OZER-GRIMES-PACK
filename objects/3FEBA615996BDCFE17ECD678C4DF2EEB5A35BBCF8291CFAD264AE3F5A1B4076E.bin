@@ -1,0 +1,79 @@
+-- Set first-run defaults locally. Providers keep ownership of
+-- rendering and of their own UI. Never save unrelated ModOptions values.
+local api = PZAPI and PZAPI.ModOptions
+if not api or not api.getOptions then return end
+local floorID = "FloorAttackHighlightFix"
+local fabricID = "FloppyFabrics"
+local shadowID = "SMB_SHADOW"
+local labels = {
+    enabled="Enable", col_headshot="Head", col_bodyshot="Body",
+    col_legshot="Leg", col_miss="Miss", hide_miss="HideMiss"
+}
+local defaults = {
+    col_headshot={r=0.96,g=0.67,b=0.29,a=1},
+    col_bodyshot={r=0.78,g=0.25,b=0.15,a=1},
+    col_legshot={r=0.52,g=0.33,b=0.24,a=1},
+    hide_miss=true
+}
+local function setup()
+    local floor = api:getOptions(floorID)
+    local cloth = api:getOptions(fabricID)
+    local shadow = api:getOptions(shadowID)
+    if not floor and not cloth and not shadow then return end
+    local saved = {}
+    local reader = getFileReader("ModOptions.ini",false)
+    if reader then
+        local line = reader:readLine()
+        while line do
+            local group,id = string.match(line,"^%w+|([%w_]+)|([%w_]+)|")
+            if group == floorID or group == fabricID or group == shadowID then saved[group.."/"..id] = true end
+            line = reader:readLine()
+        end
+        reader:close()
+    end
+    -- SMB 0.4.5 reads its own options on the first world tick. Two defaults
+    -- differ from our tested profile. Do not start the renderer, invoke Java
+    -- or write ModOptions.ini here. Leave existing player choices intact.
+    if shadow then
+        local function firstChoice(id,count,stock,pick)
+            if saved[shadowID.."/"..id] then return end
+            local opt = shadow:getOption(id)
+            if opt and opt.type=="combobox" and opt.values and #opt.values==count
+                and opt.getValue and opt.setValue and opt:getValue()==stock then
+                opt:setValue(pick)
+            end
+        end
+        firstChoice("luzes",4,3,2) -- 2 lights
+        firstChoice("limite",3,1,3) -- 40 nearest characters
+    end
+    if cloth and not saved[fabricID.."/qualityPreset"] then
+        local opt = cloth:getOption("qualityPreset")
+        if opt and opt.setValue and opt:getValue()==3 then
+            opt:setValue(2)
+            if cloth.apply then cloth:apply() end
+        end
+    end
+    if not floor then return end
+    local title = getTextOrNull("UI_OZER4Floor_Title")
+    if title then
+        floor.name = title
+        for _,entry in ipairs(floor.data or {}) do
+            if entry.type=="title" then entry.name=title end
+        end
+    end
+    for id,key in pairs(labels) do
+        local opt = floor:getOption(id)
+        if opt then
+            opt.name = getTextOrNull("UI_OZER4Floor_"..key) or opt.name
+            local value = defaults[id]
+            if value and not saved[floorID.."/"..id] and opt.setValue then
+                opt:setValue(value)
+            end
+            -- The fabric provider may load saved colors after the floor
+            -- provider captured its render palette. Refresh the cache too.
+            if opt.onChangeApply then opt:onChangeApply(opt:getValue()) end
+        end
+    end
+end
+setup()
+Events.OnGameStart.Add(setup)

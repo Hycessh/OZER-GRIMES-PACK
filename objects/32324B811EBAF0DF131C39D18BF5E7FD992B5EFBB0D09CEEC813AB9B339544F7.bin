@@ -1,0 +1,81 @@
+-- Client-only adapter for Equipment UI 2.3.1 on B42.23.
+-- Its configuration tables are shared by all instances. Set them up before
+-- the first inventory is built. No edits to items, worn state or body rules.
+local mods = getActivatedMods()
+if not (mods:contains("EQUIPMENT_UI") or mods:contains("\\EQUIPMENT_UI")) then return end
+local ui = require("EquipmentUI/EquipmentUI")
+local ver = ui and ui.version
+if not ver or ver.major ~= 2 or ver.minor ~= 3 or ver.revision ~= 1 then return end
+local extra = require("EquipmentUI/ClothingItemExtraService")
+local groups = require("EquipmentUI/Definitions/EquipmentSlotDefinitions")
+local super = require("EquipmentUI/UI/Slots/EquipmentSuperSlot")
+if not extra or extra.ozer4Gear or not groups or not super or not super.determineTargetSlot then return end
+extra.ozer4Gear = true
+
+-- B42 supplies both "Name" and "Module.Name". Match vanilla's resolver.
+-- Use script definitions rather than spawning items on mouse movement.
+function extra.getExtraItemBodyLocation(module, name)
+    if not name or name == "" then return nil end
+    local script = ScriptManager.instance:getItem(moduleDotType(module, name))
+    if script then return script:getBodyLocation() end
+end
+
+function extra.getBodyLocationsForItem(item)
+    local result = {}
+    if not item then return result end
+    local location = extra.getDefaultBodyLocation(item)
+    if not location then return result end
+    result[location] = true
+    local list = item:getClothingItemExtra()
+    if list then
+        local module = item:getModule()
+        for i = 0, list:size()-1 do
+            local loc = extra.getExtraItemBodyLocation(module, list:get(i))
+            if loc then result[loc] = true end
+        end
+    end
+    return result
+end
+
+-- Map real wearable locations to the existing silhouette. Do not register
+-- new body locations or include injury, bandage, medical or makeup layers.
+local L = ItemBodyLocation
+local additions = {
+    UI_equipment_head = { L.GORGET },
+    UI_equipment_torso = { L.BODY_COSTUME },
+    UI_equipment_vest = { L.CUIRASS, L.SPORT_SHOULDERPAD, L.SPORT_SHOULDERPAD_ON_TOP },
+    UI_equipment_left_hand = { L.LEFT_ARM, L.SHOULDERPAD_LEFT, L.ELBOW_LEFT, L.FORE_ARM_LEFT },
+    UI_equipment_right_hand = { L.RIGHT_ARM, L.SHOULDERPAD_RIGHT, L.ELBOW_RIGHT, L.FORE_ARM_RIGHT },
+    UI_equipment_legs = { L.CODPIECE, L.THIGH_LEFT, L.THIGH_RIGHT, L.KNEE_LEFT, L.KNEE_RIGHT },
+    UI_equipment_feet = { L.CALF_LEFT, L.CALF_RIGHT, L.CALF_LEFT_TEXTURE, L.CALF_RIGHT_TEXTURE, L.GAITER_LEFT, L.GAITER_RIGHT },
+}
+local sp = SpnOpenCloth and SpnOpenCloth.ItemBodyLocation
+if sp then
+    for _, loc in pairs({sp.JACKET_OPEN, sp.JACKET_ROLL, sp.JACKET_OPENROLL}) do
+        table.insert(additions.UI_equipment_torso, loc)
+    end
+end
+local seen = {}
+for _, group in ipairs(groups) do
+    for _, loc in pairs(group.bodyLocations) do seen[loc] = true end
+end
+for _, group in ipairs(groups) do
+    for _, loc in pairs(additions[group.name] or {}) do
+        if not seen[loc] then
+            table.insert(group.bodyLocations, loc)
+            seen[loc] = true
+        end
+    end
+end
+
+-- Avoid changing a jacket's open/rolled state just because an alternate
+-- location happens to be visited first. Still allow deliberate swaps to
+-- the opposite arm, and preserve the original fallback for occupied slots.
+local original = super.determineTargetSlot
+function super:determineTargetSlot(item)
+    if not item then return nil end
+    local location = extra.getDefaultBodyLocation(item)
+    local slot = location and self.slotsByBodyLocation[location]
+    if slot and (slot.item == item or not slot.item) then return slot end
+    return original(self, item)
+end

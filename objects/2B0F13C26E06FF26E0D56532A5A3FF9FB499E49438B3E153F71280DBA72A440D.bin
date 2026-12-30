@@ -1,0 +1,10 @@
+-- Smaller initial-state snapshots in hordes. Change only the requesting
+-- client. Never cap accepted requests on a host. State deltas stay immediate.
+if not isClient() or isServer() then return end
+Events.OnGameStart.Add(function()
+    local net = ZD_Network
+    if net and ZombieDismemberment and ZombieDismemberment.MODKEY=="ZombieDismembermentB42"
+            and net.PROTOCOL==1 and net.MAX_BATCH==32 and type(net.clientObserve)=="function" then
+        net.MAX_BATCH=16
+    end
+end)

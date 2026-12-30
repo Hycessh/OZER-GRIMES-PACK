@@ -1,0 +1,66 @@
+-- OZER4Extras loads after both More Traits Definitive and SOTO in this pack.
+-- Supply the weight module through the mod filesystem, leaving Workshop intact.
+-- SOTO already refreshes the owner and server every game minute. No OnTick
+-- loops, no additional player cache, never use a client's proposed weight.
+MT = MT or {}
+MT.Weight = MT.Weight or {}
+local weight = MT.Weight
+if weight.OZER4SingleSync then return end
+weight.OZER4SingleSync = true
+
+function weight.ComputeBase(player)
+    local opts = SandboxVars.MoreTraits or {}
+    local traits = ToadTraitsRegistries or {}
+    local capacity = opts.WeightDefault or 8
+    if traits.packmule and player:hasTrait(traits.packmule) then
+        capacity = (opts.WeightPackMule or 10) + math.floor(player:getPerkLevel(Perks.Strength) / 5)
+    elseif traits.packmouse and player:hasTrait(traits.packmouse) then
+        capacity = opts.WeightPackMouse or 6
+    end
+    return math.floor(capacity + (opts.WeightGlobalMod or 0))
+end
+
+function weight.Apply(player)
+    if not player then return end
+    local capacity = weight.ComputeBase(player)
+    player:setMaxWeightBase(capacity)
+    return capacity
+end
+
+-- zzOZER4Traits binds this entry point to its combined SOTO calculation.
+if isServer() or not isClient() then
+    weight.RegisterServerWeight = function(player, computed)
+        -- Once installed, the bridge receives all public requests and
+        -- calls this saved function with its own server-computed total.
+        if weight.OZER4WeightHook and weight.RegisterServerWeight == weight.OZER4WeightHook then
+            player:setMaxWeightBase(computed)
+            return computed
+        end
+        return weight.Apply(player)
+    end
+end
+
+local function reconcile(player)
+    if not player or not SandboxVars or UnifiedCarryWeightFramework then return end
+    if isClient() and not player:isLocalPlayer() then return end
+    local apply = weight.OZER4WeightHook or weight.Apply
+    apply(player)
+    if isClient() and not isServer() then
+        -- Preserve the existing request protocol once per event. SOTO
+        -- performs its own periodic local refresh even after packet loss.
+        sendClientCommand(player, "MoreTraitsDefinitive", "MT_updateWeight",
+            {weight=weight.ComputeBase(player)})
+    end
+end
+
+Events.OnCreatePlayer.Add(function(index, player)
+    reconcile(player or (type(index) == "userdata" and index or nil))
+end)
+Events.LevelPerk.Add(function(player, perk)
+    if perk == Perks.Strength then reconcile(player) end
+end)
+if isClient() and not isServer() then
+    Events.EveryHours.Add(function()
+        for i = 0, getNumActivePlayers() - 1 do reconcile(getSpecificPlayer(i)) end
+    end)
+end

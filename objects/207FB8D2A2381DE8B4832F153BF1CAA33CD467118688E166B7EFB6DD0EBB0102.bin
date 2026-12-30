@@ -1,0 +1,156 @@
+-- OZER4_Drive, B42.23. State belongs to a player in one particular seat.
+-- No save data, no car part changes, no health correction after a collision.
+OZER4Belts = OZER4Belts or {}
+local B = OZER4Belts
+B.channel = "OZER4Belts"
+B.multiplier = 0.40
+B.seats = B.seats or {}
+
+function B.matches(p, v, seat)
+    return p and v and not p:isDead() and p:getVehicle() == v
+        and type(seat) == "number" and seat >= 0 and seat < v:getMaxPassengers()
+        and seat == math.floor(seat) and v:getSeat(p) == seat and v:getCharacter(seat) == p
+end
+function B.buckled(p, v)
+    local entry = B.seats[p]
+    return entry and entry.v == v and B.matches(p, v, entry.seat) or false
+end
+function B.clear(p)
+    if p then B.seats[p] = nil end
+end
+function B.clearStale()
+    for p, entry in pairs(B.seats) do
+        if not B.matches(p, entry.v, entry.seat) or p:getOnlineID() ~= entry.id then
+            B.clear(p)
+        end
+    end
+end
+local function hook(name, key, fn)
+    local event = Events[name]
+    if not event then return end
+    if B[key] then event.Remove(B[key]) end
+    event.Add(fn)
+    B[key] = fn
+end
+hook("OnTick","cleaner",B.clearStale)
+hook("OnExitVehicle","exitHandler",B.clear)
+hook("OnSwitchVehicleSeat","switchHandler",B.clear)
+hook("OnPlayerDeath","deathHandler",B.clear)
+
+-- A dedicated API in Enhanced Medical processes concussion, dislocation,
+-- bleeding etc. Its input is the original crash force, not native part damage.
+local function installMedical()
+    local em = EnhancedMedical
+    if em and type(em.registerCrashProtection) == "function" then
+        em.registerCrashProtection(B.channel, function(player, vehicle)
+            return B.buckled(player, vehicle) and B.multiplier or 1
+        end)
+    end
+end
+installMedical()
+hook("OnServerStarted","medicalServer",installMedical)
+hook("OnGameStart","medicalClient",installMedical)
+
+if not isServer() then return end
+local function setBelt(module, command, p, req)
+    if module ~= B.channel or command ~= "set" or not p or type(req) ~= "table"
+            or type(req.on) ~= "boolean" or type(req.car) ~= "number" then return end
+    local v = p:getVehicle()
+    if not v or req.car ~= v:getId() or not B.matches(p, v, req.seat) then return end
+    local id = p:getOnlineID()
+    if id < 0 then return end
+    local script = v:getScript()
+    local ready = script and script.getPlayerDamageProtection and script.setPlayerDamageProtection
+    if req.on and ready then
+        B.seats[p] = {v=v, seat=req.seat, id=id}
+    else
+        B.clear(p)
+    end
+    sendServerCommand(p, B.channel, "state", {id=id, car=v:getId(), seat=req.seat,
+        on=B.buckled(p,v), supported=ready and true or false})
+end
+hook("OnClientCommand","requestHandler",setBelt)
+
+-- In 42.23 BaseVehicle.crash calls damagePlayers synchronously, in seat
+-- order, skipping empty seats and invulnerable passengers. Before sending
+-- each PlayerDamage packet the engine emits CARCRASHDAMAGE. Advance there,
+-- so even two seats in the same car receive different protection. Keep the
+-- script multiplier scoped to this native call and restore on every exit.
+local active
+local function restore(frame)
+    if frame.changed then
+        frame.changed.script:setPlayerDamageProtection(frame.changed.base)
+        frame.changed = nil
+    end
+end
+local function applySeat(frame)
+    restore(frame)
+    local seat = frame.list[frame.index]
+    if seat and seat.base and seat.base > 0 and B.buckled(seat.who,seat.v) then
+        frame.changed = seat
+        seat.script:setPlayerDamageProtection(seat.base * B.multiplier)
+    end
+end
+local function nextSeat(p, cause)
+    local frame = active
+    if not frame or cause ~= "CARCRASHDAMAGE" then return end
+    local seat = frame.list[frame.index]
+    if not seat or seat.who ~= p then
+        restore(frame)
+        active = nil
+        return
+    end
+    frame.index = frame.index + 1
+    applySeat(frame)
+end
+hook("OnPlayerGetDamage","damageHandler",nextSeat)
+
+-- Called AFTER Roadcraft's small-impact filter, before VehicleCommands.
+-- Non-belted cars always take the normal game path. Reuse the game's native
+-- crash, including towing, glass, bodywork, sound, and its own MP packets.
+local function hasBelts()
+    for _ in pairs(B.seats) do return true end
+    return false
+end
+function B.crash(driver, args)
+    if active or not hasBelts() or not driver or type(args) ~= "table"
+            or type(args.vehicle) ~= "number" or args.vehicle < 0
+            or type(args.front) ~= "boolean" or type(args.amount) ~= "number"
+            or not (math.abs(args.amount) < 100000) then return end
+    local v = driver:getVehicle()
+    if not v or v:getId() ~= args.vehicle or not v:isDriver(driver) or getVehicleById(args.vehicle) ~= v then return end
+    -- BaseVehicle.crash processes the cabin first, then its towed vehicle.
+    -- Read all original factors before touching any shared vehicle model.
+    local list, seen, car, any = {}, {}, v, false
+    while car and not seen[car] do
+        seen[car] = true
+        local script = car:getScript()
+        local base = script and script.getPlayerDamageProtection and script.setPlayerDamageProtection
+            and script:getPlayerDamageProtection()
+        for seat = 0, car:getMaxPassengers() - 1 do
+            local p = car:getCharacter(seat)
+            if p and not p:isGodMod() then
+                list[#list+1] = {who=p,v=car,script=script,base=base}
+                if base and base > 0 and B.buckled(p,car) then any = true end
+            end
+        end
+        car = car:getVehicleTowing()
+    end
+    if not any then return end
+    local frame = {list=list, index=1}
+    active = frame
+    local ok, err = pcall(function()
+        applySeat(frame)
+        -- Exactly one crash. The ordinary handler sees no assigned vehicle,
+        -- as it does for the small bumps already consumed by Roadcraft.
+        args.vehicle = -1
+        v:crash(args.amount, args.front)
+    end)
+    active = nil
+    restore(frame)
+    if not ok then
+        print("[OZER4Belts] crash path error: " .. tostring(err))
+    elseif frame.index ~= #list + 1 then
+        print("[OZER4Belts] unexpected crash event order; check game version")
+    end
+end

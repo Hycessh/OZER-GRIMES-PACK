@@ -1,0 +1,94 @@
+-- Experimental, server side only. B42.23 / Living Hordes 1.3 / save v11.
+-- Limit only the scanned-cell hints in a completed server snapshot. All
+-- buildings, horde data and the live lookup table stay with Living Hordes.
+-- Its stock buildSpawnZones checks omitted cells again on the next load.
+-- No custom save format, no interception of save/load, no disk access.
+if not isServer() or OZER4MapCacheLoaded then return end
+OZER4MapCacheLoaded = true
+
+local source, buildings, small, x, y, keep, ready, disabled, due, reported
+local function stop(reason)
+    if not disabled then print("[OZER4Cache] inactive="..reason) end
+    disabled = true
+    source,buildings,small=nil,nil,nil
+end
+local function clear()
+    source,buildings,small=nil,nil,nil
+    ready=false
+end
+local function validMap()
+    local options=getServerOptions and getServerOptions()
+    if not options or options:getOption("Map")~="map_distanciado;Muldraugh, KY" then return false end
+    local b=ZM_CellManager.getMapBounds()
+    return b and b.minCX==-250 and b.maxCX==250 and b.minCY==-250 and b.maxCY==250
+end
+local function sameModule(f)
+    local name=getFilenameOfClosure and getFilenameOfClosure(f)
+    local file="zm_poisystem.lua"
+    return type(name)=="string" and string.sub(string.lower(name),-#file)==file
+end
+local function tick(now)
+    if not ZM_Main.isReady() or ZM_Main.loadFailure() then clear() due=now+1000 return end
+    local md=ModData.get("ZombieMigration")
+    if not md or not md.densityIndex then clear() due=now+1000 return end
+    local di=md.densityIndex
+    if md.version~=11 or md.modVersion~="1.3" or type(di)~="table" then stop("format") return end
+    if ready and di.scannedCells==small then due=now+500 return end
+    local active=ZM_POISystem.getDensityIndexData()
+    if di==active or type(active.buildingCache)~="table" or type(active.scannedCells)~="table"
+        or di.scannedCells~=active.scannedCells or di.buildingCache~=active.buildingCache then
+        clear() due=now+1000 return
+    end
+    if source~=active.scannedCells or buildings~=active.buildingCache then
+        if not validMap() then stop("map") return end
+        source,buildings,small=active.scannedCells,active.buildingCache,{}
+        x,y,keep,ready=-250,-250,0,false
+    end
+    if not ready then
+        -- Spread the one-time check over server ticks. Require the exact
+        -- full stock scan with its RV and 59,2 exclusions. Keep every mapped
+        -- cell plus the entire rectangle around both map packs with a margin.
+        for i=1,1024 do
+            local key=x..","..y
+            local excluded=(x==59 and y==2) or (x>=87 and x<=97 and y>=46 and y<=49)
+            if excluded then
+                if source[key]~=nil then stop("exclusions") return end
+            elseif source[key]~=true then
+                stop("incomplete-scan") return
+            elseif (x>=-2 and x<=99 and y>=-2 and y<=64) or ZM_POISystem.isMappedCell(x,y) then
+                small[key]=true
+                keep=keep+1
+                if keep>8192 then stop("extent") return end
+            end
+            y=y+1
+            if y>250 then y=-250 x=x+1 end
+            if x>250 then ready=true break end
+            if i%64==0 and getTimestampMs()-now>=2 then return end
+        end
+    end
+    if not ready then return end
+    if not validMap() or not sameModule(ZM_POISystem.getDensityIndexData)
+        or not sameModule(ZM_POISystem.isMappedCell) then stop("configuration") return end
+    if not reported then
+        print("[OZER4Cache] stockScan=250956 snapshot="..keep)
+        reported=true
+    end
+    -- ZM_SaveManager.save creates a new wrapper around the live tables.
+    -- Replace the reference on that wrapper only. Never erase source keys.
+    di.scannedCells=small
+    due=now+500
+end
+local function check()
+    if disabled then return end
+    local now=getTimestampMs()
+    if now<due then return end
+    local ok=pcall(tick,now)
+    if not ok then stop("unsupported-api") end
+end
+Events.OnServerStarted.Add(function()
+    if ZM_MOD_VERSION~="1.3" or not ZM_Migrations or ZM_Migrations.CURRENT_VERSION~=11
+        or not ZM_POISystem or not ZM_Main or not ZM_CellManager or not ModData
+        or not ZM_POISystem.isMappedCell or not ZM_POISystem.getDensityIndexData then return end
+    due=0
+    Events.OnTick.Add(check)
+end)

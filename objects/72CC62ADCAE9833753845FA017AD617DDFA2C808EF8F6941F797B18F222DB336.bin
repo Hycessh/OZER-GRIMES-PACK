@@ -1,0 +1,81 @@
+-- 42.23 co-op. Register in the shared phase on the host, *before* the
+-- server's Vehicles/VehicleCommands.lua. The regular handler still applies
+-- wear, inventory changes, passenger damage and sync. No repairs on tick.
+if not isServer() then return end
+OZER4Impact = OZER4Impact or {}
+local mod = OZER4Impact
+local function number(n) return type(n)=="number" and n==n and math.abs(n)<100000 end
+local function clamp(t) return math.max(0,math.min(1,t)) end
+-- Don't retain vehicle objects. The last 128 vehicle IDs are enough
+-- to preserve fractional wear on short repeated impacts without tick work.
+local rows, order, nextIndex = {}, {}, 1
+local function row(id)
+    local r=rows[id]
+    if r then return r end
+    local prev=order[nextIndex]
+    if prev then rows[prev]=nil end
+    order[nextIndex]=id
+    nextIndex=nextIndex%128+1
+    r={front=0,back=0,crashF=0,crashR=0}
+    rows[id]=r
+    return r
+end
+local function body(r,k,raw,speed)
+    if raw<=0 then return raw end
+    -- A single 42.23 pedestrian hit at 10/20/40/80 km/h is about
+    -- 4/11/24/44. The packet can sum several hits. Keep horde damage.
+    local v=math.max(speed,math.min(80,raw*1.25))
+    local curve=clamp((v-8)/72)
+    local scale=0.075+0.925*curve^1.42
+    local x=raw*scale+r[k]
+    local dmg=math.floor(x)
+    r[k]=x-dmg
+    return math.min(raw,dmg)
+end
+local function filter(module,command,driver,args)
+    if module~="vehicle" or (command~="damageFromHitChr" and command~="crash") then return end
+    if not driver or type(args)~="table" or not number(args.vehicle) or args.vehicle<0 then return end
+    local v=getVehicleById(args.vehicle)
+    if not v or not v:isDriver(driver) then return end
+    local speed=math.abs(v:getCurrentSpeedKmHour())
+    if not number(speed) then return end
+    local r=row(args.vehicle)
+    if command=="damageFromHitChr" then
+        if not number(args.dmgFront) or not number(args.dmgBack) then return end
+        args.dmgFront=body(r,"front",args.dmgFront,speed)
+        args.dmgBack=body(r,"back",args.dmgBack,speed)
+        return
+    end
+    if not number(args.amount) or type(args.front)~="boolean" then return end
+    local force=math.abs(args.amount)
+    -- B42 measures the velocity delta, not the current (post-stop) speed.
+    -- Never lighten a large deceleration or a fast moving impact.
+    if force>=17 or speed>=35 then return end
+    local ratio=math.max(clamp((force-2)/15),clamp((speed-8)/27))
+    local fraction=0.08+0.92*ratio^1.45
+    if force<7 and speed<22 then
+        local k=args.front and "crashF" or "crashR"
+        r[k]=r[k]+fraction
+        if r[k]<1 then
+            -- Even crash(0) rolls a minimum random part hit. Mark *this*
+            -- consumed event unassigned. B42 VehicleIDMap.get(-1) returns
+            -- null, so the standard guarded handler does not roll damage.
+            args.vehicle=-1
+            return
+        end
+        r[k]=r[k]-1
+    end
+    args.amount=args.amount*fraction
+end
+if mod.filter then Events.OnClientCommand.Remove(mod.filter) end
+-- Always run the existing wear filter before deciding whether a crash
+-- needs seat-specific protection. Unassigned low-speed bumps stay consumed.
+local function dispatch(module,command,driver,args)
+    filter(module,command,driver,args)
+    if module=="vehicle" and command=="crash" and OZER4Belts and OZER4Belts.crash then
+        OZER4Belts.crash(driver,args)
+    end
+end
+mod.filter=dispatch
+Events.OnClientCommand.Add(dispatch)
+print("[Roadcraft] Co-op impact rules registered")

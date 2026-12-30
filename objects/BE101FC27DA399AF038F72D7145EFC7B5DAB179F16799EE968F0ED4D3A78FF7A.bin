@@ -1,0 +1,38 @@
+-- Redirect four missing icons and give loaded Green Thumb items their
+-- own sprites before saved inventory is restored. DoParam resolves the new
+-- normal texture as well as the icon name. Keep the underlying items,
+-- recipes, models, world objects, stats and save IDs entirely intact.
+if isServer() then return end
+local function redirect(manager, id, expected, replacement)
+    local item = manager:FindItem(id)
+    if not item or not item.getIcon or not item.DoParam then return end
+    local name = item:getIcon()
+    if not name or string.lower(name) ~= string.lower(expected) then return end
+    if getTexture("Item_" .. expected) or getTexture("media/textures/Item_" .. expected .. ".png") then return end
+    if getTexture("Item_" .. replacement) or getTexture("media/textures/Item_" .. replacement .. ".png") then
+        item:DoParam("Icon",replacement)
+    end
+end
+local function loadedIcons(sm)
+    for _, name in ipairs({"BongBottle","BongGasMask","BongGlass","BongGold",
+                           "BongSpiffo","BongWizard","PipeApple","PipeSherlock"}) do
+        local item = sm:FindItem("GreenThumb." .. name .. "_Loaded")
+        local icon = "OZER4GT_" .. name .. "_Loaded"
+        -- DoParam on food should run only once, and only on the eight exact IDs.
+        if item and item.getIcon and item.DoParam and item:getIcon() == name
+            and getTexture("media/textures/Item_" .. icon .. ".png") then
+            item:DoParam("Icon",icon)
+        end
+    end
+end
+local function install()
+    local sm = getScriptManager()
+    if not sm then return end
+    loadedIcons(sm)
+    redirect(sm,"ATA2.ATASleepingBag","ATASleepingBag","SleepingBag")
+    redirect(sm,"ATA2.TransportSeatBoxWooden","media/ui/Container_seatBoxWooden","Crate")
+    redirect(sm,"ATA2.ATA2TuningPart","SmallSheetMetal","MetalSheetSmall")
+    redirect(sm,"SapphCooking.SaucepanCopperHotChocolate","SaucepanCopperwithChocolateIcon",
+        "SaucepanCopperwithChocolateBarsIconCooked")
+end
+Events.OnInitWorld.Add(install)

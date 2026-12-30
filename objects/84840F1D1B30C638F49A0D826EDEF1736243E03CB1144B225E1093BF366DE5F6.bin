@@ -1,0 +1,38 @@
+-- Build 42.23 co-op host. Filter only Enhanced Medical 1.81's named tile
+-- listener; do not touch Add/Remove, object placement, or world item events.
+if not isServer() or OZER4MedicalTilesLoaded then return end
+OZER4MedicalTilesLoaded = true
+local function owned(fn)
+    if type(fn) ~= "function" or not getFilenameOfClosure then return false end
+    local file = getFilenameOfClosure(fn)
+    return type(file) == "string" and string.sub(string.lower(file), -18) == "tilecontainers.lua"
+end
+local function install()
+    local em, event = EnhancedMedical, Events.LoadGridsquare
+    if not em or not event or not event.Remove or not event.Add or not getModInfoByID then return false end
+    local info = getModInfoByID("EnhancedMedical")
+    if not info or not info.getModVersion or info:getModVersion() ~= "1.81" then return false end
+    local scan, rule, types = em.applyTileContainerRules, em.applyTileContainerRule, em.TileContainerRules
+    if not owned(scan) or not owned(rule) or type(types) ~= "table" or getmetatable(types) then return false end
+    -- getContainerItem checks the primary container of every object, the
+    -- same predicate used by EM. A hit always delegates the entire square
+    -- so multiple containers, including duplicates, keep their exact rules.
+    local function onSquare(square)
+        local find = square and square.getContainerItem
+        if not find or em.applyTileContainerRule ~= rule or em.TileContainerRules ~= types or getmetatable(types) then
+            return scan(square)
+        end
+        for kind in pairs(types) do
+            if find(square, kind) then return scan(square) end
+        end
+    end
+    event.Remove(scan)
+    event.Add(onSquare)
+    return true
+end
+local tried = false
+Events.OnServerStarted.Add(function()
+    if tried then return end
+    tried = true
+    print("[OZER4Drive] medicalTileFilter=" .. tostring(install()))
+end)

@@ -1,0 +1,57 @@
+-- 42.23 co-op. The Workshop module dispatches via SuperGore.onWeaponHit.
+-- Let its embedded ZD_Runtime own qualifying axe/blade cuts. Keep the
+-- game's normal hit path and OZER4Cranium authoritative for firearms.
+if not isServer() then return end
+local function start()
+    local sg = SuperGore
+    if not sg then return end
+    if type(sg.onWeaponHit) ~= "function" or type(sg.mpGorePiece) ~= "function"
+            or type(sg.cutParts) ~= "function" or type(sg.queueHit) ~= "function"
+            or not ZD_Network or not OZER4Cranium then
+        print("[OZER4Gore] incompatible provider, check Workshop build")
+        return
+    end
+    -- No second hit queue, temporary health buffer, hits through other
+    -- targets or repeated car scans. The normal crash system stays intact.
+    sg.onWeaponHit = function() end
+    sg.CUT_CAR_KMH = 1000000
+    sg.LIMB_HP, sg.LEG_HP = 0, 0
+    local zd = SandboxVars and SandboxVars.ZombieDismemberment
+    if zd then
+        -- SG's own zdRules sets these to -100/0 on startup. Re-enable
+        -- only the embedded melee rolls. ZD adds 20 points for a katana.
+        zd.LongBladeChance, zd.AxeChance = 14, 10
+        zd.CriticalAlwaysCuts, zd.EnableDecapitation = false, false
+        zd.EnableShotguns, zd.ShotgunChance = false, 0
+    end
+    if sg.O4Adapter then return end
+    local spawn = sg.mpGorePiece
+    local times, nextSlot = {}, 1
+    sg.mpGorePiece = function(z, name, idx, x, y, far)
+        local now = getTimestampMs()
+        local old = times[nextSlot]
+        if old and now >= old and now - old < 1000 then return end
+        local tracked = sg._goreLife and #sg._goreLife or 0
+        -- Reserve eight slots for actual amputations. Missing a prop
+        -- never suppresses a wound, a network state change or a death.
+        if tracked >= 32 or (tracked >= 24 and (name == "brain" or name == "Meat" or name == "Shard")) then return end
+        times[nextSlot] = now
+        nextSlot = nextSlot % 4 + 1
+        return spawn(z, name, idx, x, y, far)
+    end
+    local warned = false
+    OZER4Cranium.afterBreak = function(z, p, kind)
+        if not p or not z or not z:getCurrentSquare() then return end
+        local ok = pcall(sg.mpGorePiece, z, "brain", nil, p:getX(), p:getY(), 0.65)
+        if not ok and not warned then
+            warned = true
+            print("[OZER4Gore] prop unavailable, normal head effects retained")
+        end
+    end
+    sg.O4Adapter = true
+    print("[OZER4Gore] single hit path, ZD melee, max 4 drops/s and 32 tracked")
+end
+Events.OnServerStarted.Add(start)
+-- If the host fires both lifecycle events, restore the melee settings
+-- after the provider's second zdRules pass without stacking wrappers.
+Events.OnGameStart.Add(start)

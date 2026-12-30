@@ -1,0 +1,53 @@
+-- 42.23 co-op host only. Leave registration and order of all square
+-- callbacks unchanged. A missing, updated or wrapped provider opts out.
+if not isServer() or OZER4SquareFiltersLoaded then return end
+OZER4SquareFiltersLoaded = true
+
+local function known(mod, version, fn, source)
+    if type(fn) ~= "function" or not getModInfoByID or not getFilenameOfClosure then return false end
+    local info = getModInfoByID(mod)
+    if not info or not info.getModVersion or info:getModVersion() ~= version then return false end
+    local file = getFilenameOfClosure(fn)
+    return type(file) == "string" and string.sub(string.lower(file), -#source) == source
+end
+
+local function emptySpawnList()
+    local spawns = DAMN and DAMN.Spawns
+    local empty = table.isempty
+    if not spawns or not empty or not known("damnlib", "0.9906b", spawns.checkSquare,
+            "damn_spawns.lua") then return false end
+    local original = spawns.checkSquare
+    local locations = spawns.byLocation
+    if type(locations) ~= "table" or getmetatable(locations) or not empty(locations) then return false end
+    -- The unconfigured library builds a new X_Y key for every tile.
+    -- Consult the live registry so even a direct, late insertion works.
+    function spawns:checkSquare(square)
+        if self == spawns and spawns.byLocation == locations and empty(locations)
+                and not getmetatable(locations) then return true end
+        return original(self, square)
+    end
+    return true
+end
+
+local function emptyBarricades()
+    local fb = FittedBarricades
+    if not fb or not known("FittedBarricades", "1.1.3", fb.orderSquare, "fb_core.lua") then return false end
+    local original = fb.orderSquare
+    -- No specials means no barricade layers. Avoid allocating the direction
+    -- set in this common case. Leave every occupied square to the mod.
+    function fb.orderSquare(square)
+        if square and square:getSpecialObjects():size() == 0 then return end
+        return original(square)
+    end
+    return true
+end
+
+local installed = false
+Events.OnServerStarted.Add(function()
+    if installed then return end
+    installed = true
+    local spawns = emptySpawnList()
+    local barricades = emptyBarricades()
+    print("[OZER4Drive] emptySpawnList=" .. tostring(spawns)
+        .. " emptyBarricades=" .. tostring(barricades))
+end)

@@ -1,0 +1,8 @@
+name=OZER GRIMES PACK | Co-op Extras
+id=OZER4Extras
+modversion=1.3.0
+versionMin=42.23.0
+author=OZER4
+description=Co-op adjustments for wounds, inventory icons, moodles, traits, clothing and tobacco. Build 42.23.
+require=\ArcadiaMoreSmokesGreenThumb_B42,\TrueSmoking,\Ted'sMoreCigarettes,\Proper_Infected_Wounds_b42,\EnhancedMedical,\SimpleOverhaulTraitsAndOccupations,\moreTraitsDefinitive,\EvenMoreTraits4220,\VanillaOutfitsExpanded,\SpnCloth
+loadModAfter=\FloppyFabrics,\FloorAttackHighlightFix,\Super_Gore_by_mrdocs,\PZAttachTwoWeaponsOnBack,\EQUIPMENT_UI,\MoreVarietyLoot25%,\VanillaGearExpanded,\VanillaOutfitsExpanded,\SpnOpenClothBase,\SpnCloth,\MoodleFramework,\StarlitLibrary,\TrueSmoking,\Ted'sMoreCigarettes,\GreenThumb,\ArcadiaMoreSmokesGreenThumb_B42,\moreTraitsDefinitive,\SimpleOverhaulTraitsAndOccupations,\EvenMoreTraits4220,\CleansingRain,\Proper_Infected_Wounds_b42,\EnhancedMedical

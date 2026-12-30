@@ -1,0 +1,5 @@
+-- Compatibility name still required by Equipment UI 2.3.1.
+-- B42.23 puts the inventory/loot page in ISUI/ISInventoryPage. Its virtual
+-- path resolves to CleanUI when available. Never rebuild a patched class.
+if not ISInventoryPage then require("ISUI/ISInventoryPage") end
+return ISInventoryPage

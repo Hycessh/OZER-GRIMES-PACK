@@ -1,0 +1,12 @@
+{
+  "UI_OZER4Floor_Title": "Floor attack highlights",
+  "UI_OZER4Floor_Enable": "Refine outlines",
+  "UI_OZER4Floor_Head": "Head",
+  "UI_OZER4Floor_Body": "Body",
+  "UI_OZER4Floor_Leg": "Legs",
+  "UI_OZER4Floor_Miss": "Miss",
+  "UI_OZER4Floor_HideMiss": "Hide misses",
+  "UI_OZER4Gear_Hide": "Show worn items in the equipment panel and hide them in the character inventory list.",
+  "UI_OZER4Gear_Scale": "Change the size of the equipment panel and its slots.",
+  "UI_OZER4Gear_Pad": "Controller button to open and close the equipment panel."
+}

@@ -1,0 +1,16 @@
+-- DYNAMO's whiteout is on by default even if the TWD preset is at 30%.
+-- Apply once per game. Leave a deliberately chosen dark shock, mood colours,
+-- stress grain and other visual settings alone. No settings file writes.
+local function noWhiteShock()
+    local mod = TheDarkestWay
+    if not mod or type(mod.getOption) ~= "function" then return end
+    if tonumber(mod.getOption("PanicShockStyle", 0)) ~= 0 then return end
+    local api = PZAPI and PZAPI.ModOptions
+    local group = api and api.getOptions and api:getOptions("TheDarkestWay")
+    local shock = group and group:getOption("PanicShock")
+    if shock and shock.getValue and shock.setValue and shock:getValue() then
+        shock:setValue(false)
+    end
+    if mod.Config then mod.Config.PanicShock = false end
+end
+Events.OnGameStart.Add(noWhiteShock)

@@ -1,0 +1,19 @@
+{
+  "UI_OZER4Cabin_Parked": "после остановки",
+  "UI_OZER4Cabin_Stop": "Сначала остановите машину",
+  "UI_OZER4Cabin_Driver": "Рычаг доступен только водителю",
+  "UI_OZER4Cabin_Locked": "Замок заклинило",
+  "UI_OZER4Cabin_Changed": "Состояние машины изменилось. Откройте меню заново",
+  "UI_OZER4Cabin_Busy": "Сначала завершите текущее действие",
+  "UI_OZER4Cabin_Clear": "Выход с вашего места свободен",
+  "UI_OZER4Cabin_Move": "Пересесть к свободной двери",
+  "UI_OZER4Cabin_LeaveWheel": "Оставить руль и пересесть к свободной двери",
+  "UI_OZER4Cabin_NoSeat": "Нет свободного места с доступным выходом",
+  "UI_OZER4Cabin_SlowExit": "Выйти на малом ходу (до 10 км/ч)",
+  "UI_OZER4Cabin_Unsafe": "Выход отменён. Проверьте скорость и дверь",
+  "UI_OZER4Belt_Fasten": "Пристегнуть ремень",
+  "UI_OZER4Belt_Release": "Отстегнуть ремень",
+  "UI_OZER4Belt_On": "Ремень пристёгнут",
+  "UI_OZER4Belt_Off": "Ремень отстёгнут",
+  "UI_OZER4Belt_Unsupported": "Ремень на этом месте недоступен"
+}

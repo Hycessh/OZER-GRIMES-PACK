@@ -1,0 +1,15 @@
+-- Two Spongie variants in 42.18 specify unregistered body locations.
+-- Apply on both sides only if the script still has no location.
+local function fixTweedSlots()
+    if not SpnOpenCloth or not SpnOpenCloth.ItemBodyLocation then return end
+    local function fill(name, location)
+        local item = ScriptManager.instance:getItem(name)
+        if item and location and not item:getBodyLocation() then
+            item:setBodyLocation(location)
+        end
+    end
+    fill("Spongie.Jacket_Tweed", ItemBodyLocation.JACKET_SUIT)
+    fill("Spongie.Jacket_TweedOPEN", SpnOpenCloth.ItemBodyLocation.JACKET_OPEN)
+end
+Events.OnGameBoot.Add(fixTweedSlots)
+Events.OnInitWorld.Add(fixTweedSlots)
